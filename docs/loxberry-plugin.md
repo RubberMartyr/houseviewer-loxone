@@ -38,12 +38,17 @@ directory across plugin updates.
 ## Updates
 
 The plugin declares LoxBerry automatic updates and checks the latest GitHub
-Release for `release.cfg`. To publish an update, create a stable GitHub Release
-whose tag is a SemVer version without a `v` prefix (for example `0.1.1`). The
-release workflow runs tests, builds the LoxBerry ZIP and attaches both the
-package and updater manifest. LoxBerry can then offer or install that release
-through its plugin update mechanism. The first release must be published
-before this PR's manually built package can find an update.
+Release for `release.cfg`. After this workflow is merged to `main`, select
+`main` in **Actions → LoxBerry plugin release → Run workflow**. Enter a SemVer
+version without a `v` prefix (for example `0.1.0`). The workflow checks out
+`main`, runs tests, builds the plugin, then creates a GitHub Release with the
+ZIP and updater manifest. The direct install URL for version `0.1.0` is
+`https://github.com/RubberMartyr/houseviewer-loxone/releases/download/0.1.0/houseviewer-loxone-0.1.0.zip`.
+LoxBerry can use that URL for installation and the manifest for later updates.
+
+The workflow runs only when manually requested. It does not upload or retain
+GitHub Actions artifacts; the ZIP and `release.cfg` are stored as the GitHub
+Release assets needed for URL installation and updates.
 
 `npm run build:loxberry` can also build a package locally. A local package
 shares the version in the root `package.json`; a release build sets
