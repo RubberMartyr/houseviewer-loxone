@@ -17,3 +17,11 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+      - run: npm run build:loxberry
+      - uses: actions/upload-artifact@v4
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        with:
+          name: houseviewer-loxone-loxberry-plugin
+          path: dist/houseviewer-loxone-0.1.0.zip
+          if-no-files-found: error
+          retention-days: 7

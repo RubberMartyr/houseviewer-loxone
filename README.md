@@ -59,3 +59,7 @@ configured by this repository.
 
 See [`docs/setup.md`](docs/setup.md) for the architecture and exact development
 flow.
+
+To package the simulator harness for LoxBerry 4.x, see
+[`docs/loxberry-plugin.md`](docs/loxberry-plugin.md). The plugin is still
+simulator-only; it does not connect to a real Miniserver.
