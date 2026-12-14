@@ -30,6 +30,7 @@ export type GatewayState = {
   schemaVersion: 1;
   projectId: string;
   currentRevision: "current" | "changed";
+  architecturalHouse: unknown;
   house: HouseInventory;
   loxone: LoxoneInventory;
   decisions: MappingDecision[];
@@ -58,6 +59,7 @@ export function newBridgeCredentials(): { token: string; tokenHash: string } {
 export async function createStore(
   filePath: string,
   initial: Omit<GatewayState, "schemaVersion" | "version" | "pairings" | "installations" | "states" | "commands" | "decisions" | "automaticMappings">,
+  legacyChangedHouse: unknown = initial.architecturalHouse,
 ): Promise<GatewayStore> {
   await mkdir(dirname(filePath), { recursive: true });
   let state: GatewayState;
@@ -66,7 +68,13 @@ export async function createStore(
     if (saved.schemaVersion !== 1 || saved.projectId !== initial.projectId) {
       throw new Error("Unsupported or mismatched gateway persistence file.");
     }
-    state = { ...saved, automaticMappings: saved.automaticMappings ?? [] };
+    state = {
+      ...saved,
+      architecturalHouse: saved.architecturalHouse ?? (
+        saved.currentRevision === "changed" ? legacyChangedHouse : initial.architecturalHouse
+      ),
+      automaticMappings: saved.automaticMappings ?? [],
+    };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     state = {

@@ -44,6 +44,11 @@ h1 { font-size: clamp(32px, 4vw, 48px); line-height: 1.12; letter-spacing: -1.5p
 .text-button:hover { color: #203d2d; text-decoration: underline; }
 .connect-card > .text-button { display: block; margin: 10px auto 0; }
 .notice { margin: 0 0 18px; color: #913f37; background: #fff0ed; border: 1px solid #f4d0ca; border-radius: 8px; padding: 11px 14px; font-size: 12px; }
+.viewer-section { padding: 20px; margin-bottom: 18px; }
+.viewer-frame { height: min(68vh, 680px); min-height: 360px; overflow: hidden; border-radius: 10px; background: #020617; }
+.house-upload { position: relative; overflow: hidden; }
+.house-upload input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.house-status { margin: 10px 0; color: #52775b; font-size: 11px; }
 .summary-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; align-items: start; }
 .inventory-card { padding: 20px; min-height: 260px; }
 .section-title { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
@@ -124,6 +129,8 @@ code { font-size: 10px; }
   .intro { grid-template-columns: 1fr; gap: 22px; padding: 38px 0 24px; }
   .connect-card { max-width: none; }
   .summary-grid { grid-template-columns: 1fr; }
+  .viewer-section { padding: 15px; }
+  .viewer-frame { min-height: 300px; }
   .match-row { grid-template-columns: minmax(85px, 1fr) 16px minmax(100px, 1fr) auto; }
   .match-row small { grid-column: 1 / 4; }
   .match-row .text-button { grid-column: 4; grid-row: 1 / 3; }

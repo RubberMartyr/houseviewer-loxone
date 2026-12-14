@@ -2,8 +2,9 @@
 
 ## Scope and requirements
 
-This is a LoxBerry 4.x package for the existing simulator demo. It does not
-connect to a real Loxone Miniserver or make the LoxBerry a production bridge.
+This is a LoxBerry 4.x package with the HouseViewer renderer and the existing
+simulator demo. It does not connect to a real Loxone Miniserver or make the
+LoxBerry a production bridge.
 The plugin page and its narrow API proxy live under LoxBerry's authenticated
 `htmlauth` tree. The gateway and simulator bind only to `127.0.0.1`; no new LAN
 ports are opened.
@@ -25,11 +26,19 @@ npm ci
 npm run build:loxberry
 ```
 
+The renderer is installed from `vendor/ive-houseviewer-0.1.0.tgz`, a package
+built from the private `vite-houseplan` checkout. It is not downloaded from
+public npm during plugin builds. To refresh the bundled renderer, build and
+pack it from the private source checkout, replace the tarball in `vendor/`, and
+run `npm install ./vendor/ive-houseviewer-0.1.0.tgz` in this repository before
+building the plugin.
+
 The result is `dist/houseviewer-loxone-0.1.0.zip`. Upload it in the LoxBerry
-Plugin Management page. After install, open **HouseViewer Loxone** from the
-plugin menu and use **Connect Loxone** → **Pair simulated bridge**. All data is
-synthetic. Do not enter Miniserver credentials or treat this package as live
-home control.
+Plugin Management page. Open **HouseViewer Loxone** from the plugin menu to
+view the current house model or upload a validated replacement JSON. The
+previous model is backed up before replacement. **Connect Loxone** currently
+pairs only the simulated bridge. Do not enter Miniserver credentials or treat
+this package as live home control.
 
 The LoxBerry page proxies only the fixed demo API routes to loopback services;
 it does not forward arbitrary URLs or commands. The simulator starts after
@@ -45,10 +54,9 @@ version without a `v` prefix (for example `0.1.1`). The workflow checks out
 `main`, runs tests, builds the plugin, then creates a GitHub Release with the
 ZIP and updater manifest. The release asset URL follows this format:
 `https://github.com/RubberMartyr/houseviewer-loxone/releases/download/<version>/houseviewer-loxone-<version>.zip`.
-Because this repository is private, LoxBerry cannot fetch that URL or the
-automatic-update manifest anonymously. Until a public package location is
-configured, download the ZIP while authenticated to GitHub and install it
-through **Browse file** in LoxBerry.
+This plugin repository is public, so the ZIP and updater manifest are
+anonymously downloadable after a release. The compiled viewer bundle is
+included in that ZIP; the `vite-houseplan` source repository remains private.
 
 The workflow runs only when manually requested. It does not upload or retain
 GitHub Actions artifacts; the ZIP and `release.cfg` are stored as the GitHub

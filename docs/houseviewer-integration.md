@@ -1,19 +1,20 @@
 # HouseViewer integration findings
 
-This repository is a stand-alone development harness. It does not import either
-reference repository at runtime.
+This repository includes a prebuilt local npm tarball of `@ive/houseviewer`
+from the private `vite-houseplan` source. The npm package is not published to
+the public registry; the plugin can still build and install without making the
+source repository public.
 
 ## Repositories inspected
 
 | Repository | Commit | What the source establishes |
 | --- | --- | --- |
-| [`RubberMartyr/vite-houseplan`](https://github.com/RubberMartyr/vite-houseplan) | `1eaa8f01027ac11cdd8151521959759b420b82e2` | Owns the current architectural model, derivation and React/Three.js viewer implementation. |
+| [`RubberMartyr/vite-houseplan`](https://github.com/RubberMartyr/vite-houseplan) | `d1af3de` | Owns the architectural model, derivation and React/Three.js viewer implementation bundled by this plugin. |
 | [`RubberMartyr/vite-planprocessing`](https://github.com/RubberMartyr/vite-planprocessing) | `9656144e116b17ad7abb8f250d702f7fa8fab94a` | Owns its own project list and persisted PDF/cache data; its current HouseViewer adapter is a missing-package placeholder. |
 
-No sibling checkouts were present. The source was read through authorized
-GitHub access. `vite-houseplan` contains `AGENTS.md`; its instructions describe
-the architectural-data → derivation → renderer pipeline. No repository
-instruction file was present in the inspected `vite-planprocessing` tree.
+`vite-houseplan` contains `AGENTS.md`; its instructions describe the
+architectural-data → derivation → renderer pipeline. No repository instruction
+file was present in the inspected `vite-planprocessing` tree.
 
 ## Model, room rendering, identity
 
@@ -89,15 +90,17 @@ localized labels, duplicate bathroom labels on separate floors, numbered
 bedrooms, and a replay split. These fixture IDs/names are test data, not
 installation identities.
 
-Production handoff needed: the authorized HouseViewer host must provide a
-versioned endpoint that returns `{ projectId, revisionId, architecturalHouse }`
-only after project-owner authorization. The standalone embed should receive
-the compact inventory, not credentials or live state. In `vite-houseplan`,
-the smallest viewer change is to expose the already existing room selection
-from `EngineRooms.onRoomSelect` through a `HouseViewerProps` callback, while
-the saved-project host renders Connect Loxone and the selected-room controls
-panel. The host must also ensure anonymous share visitors never call the
-integration APIs.
+The plugin's configuration UI renders the full uploaded
+`ArchitecturalHouse`; the gateway stores the compact room inventory separately
+for matching. Uploads are owner-only in the loopback demo, validated before
+replacement, and preserve the previous model as
+`architectural-house.json.bak`. This does not establish a production
+saved-project host or authorization contract.
+
+The renderer package is built in the private source checkout with `npm install`
+and `npm run build`, then packed into `vendor/ive-houseviewer-0.1.0.tgz`.
+Refreshing that tarball and the plugin lockfile is required when the viewer
+source changes. No public npm package or public source checkout is required.
 
 ## Unverified source details
 
@@ -108,7 +111,7 @@ integration APIs.
   are optional in production data.
 - The host-side extension point and UI selection callback wiring.
 
-Until those are verified, the fixture adapter and loopback demo are the only
-enabled integration. The model adapter is compatible with the inspected
-current `ArchitecturalHouse` fields; compatibility with deployed saved projects
-is not claimed.
+Until those are verified, the plugin remains a loopback demo and does not
+connect to a real Miniserver or a deployed saved-project host. The model adapter
+is compatible with the inspected current `ArchitecturalHouse` fields;
+compatibility with deployed saved projects is not claimed.

@@ -1,8 +1,8 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   LoxoneInventorySchema,
   MappingDecisionSchema,
@@ -33,10 +33,54 @@ async function loadJson(path: string): Promise<unknown> {
   return JSON.parse(await readFile(path, "utf8")) as unknown;
 }
 
-const houseFromFixture = async (changed: boolean): Promise<HouseInventory> => {
-  const fixture = await loadJson(resolve(ROOT, `fixtures/house${changed ? "-revised" : ""}.json`));
-  return adaptArchitecturalHouse(PROJECT_ID, changed ? "fixture-revision-2" : "fixture-revision-1", fixture);
-};
+async function houseFromFixture(changed: boolean): Promise<{ model: unknown; inventory: HouseInventory }> {
+  const model = await loadJson(resolve(ROOT, `fixtures/house${changed ? "-revised" : ""}.json`));
+  const revisionId = changed ? "fixture-revision-2" : "fixture-revision-1";
+  return {
+    model,
+    inventory: adaptArchitecturalHouse(PROJECT_ID, revisionId, model),
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function validateArchitecturalHouse(input: unknown): boolean {
+  if (!isRecord(input) || !Array.isArray(input.levels) || !Array.isArray(input.rooms)) return false;
+  const levelIds = new Set<string>();
+  for (const value of input.levels) {
+    if (!isRecord(value) || typeof value.id !== "string" || !value.id.trim()) return false;
+    if (value.elevation !== undefined && (typeof value.elevation !== "number" || !Number.isFinite(value.elevation))) return false;
+    if (levelIds.has(value.id)) return false;
+    levelIds.add(value.id);
+  }
+  if (!levelIds.size) return false;
+
+  let renderableRoomFound = false;
+  const roomIds = new Set<string>();
+  for (const value of input.rooms) {
+    if (!isRecord(value) || typeof value.id !== "string" || !value.id.trim()) return false;
+    if (roomIds.has(value.id)) return false;
+    roomIds.add(value.id);
+    if (typeof value.levelId !== "string" || !levelIds.has(value.levelId)) return false;
+    if (value.name !== undefined && typeof value.name !== "string") return false;
+    if (!Array.isArray(value.polygon)) continue;
+    if (value.polygon.some((point) =>
+      !isRecord(point) ||
+      typeof point.x !== "number" ||
+      !Number.isFinite(point.x) ||
+      typeof point.z !== "number" ||
+      !Number.isFinite(point.z),
+    )) return false;
+    if (value.polygon.length >= 3) renderableRoomFound = true;
+  }
+  return input.rooms.length > 0 && renderableRoomFound;
+}
+
+function revisionForHouse(input: unknown): string {
+  return `uploaded-${createHash("sha256").update(JSON.stringify(input)).digest("hex").slice(0, 20)}`;
+}
 
 const initialLoxone = LoxoneInventorySchema.parse({
   schemaVersion: 1,
@@ -45,12 +89,14 @@ const initialLoxone = LoxoneInventorySchema.parse({
   rooms: [],
   controls: [],
 });
+const initialHouse = await houseFromFixture(false);
 const store = await createStore(DATA_FILE, {
   projectId: PROJECT_ID,
   currentRevision: "current",
-  house: await houseFromFixture(false),
+  architecturalHouse: initialHouse.model,
+  house: initialHouse.inventory,
   loxone: initialLoxone,
-});
+}, (await houseFromFixture(true)).model);
 const initialNow = new Date().toISOString();
 for (const control of store.state.loxone.controls) {
   if (control.capabilities.includes("switch")) {
@@ -72,11 +118,15 @@ function json(res: ServerResponse, status: number, value: unknown): void {
 }
 
 async function body(req: IncomingMessage): Promise<unknown> {
-  let raw = "";
+  const chunks: Buffer[] = [];
+  let byteLength = 0;
   for await (const chunk of req) {
-    raw += chunk.toString();
-    if (raw.length > 128_000) throw new Error("Request body exceeds 128 KB.");
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    byteLength += buffer.byteLength;
+    if (byteLength > 8_000_000) throw new Error("Request body exceeds 8 MB.");
+    chunks.push(buffer);
   }
+  const raw = Buffer.concat(chunks).toString("utf8");
   return raw ? JSON.parse(raw) as unknown : {};
 }
 
@@ -264,6 +314,42 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       json(res, 200, snapshot());
       return;
     }
+    if (resource === "house" && req.method === "GET") {
+      if (!requireDemo(req, res, projectId, "read")) return;
+      json(res, 200, {
+        architecturalHouse: store.state.architecturalHouse,
+        revisionId: store.state.house.revisionId,
+      });
+      return;
+    }
+    if (resource === "house" && req.method === "POST") {
+      if (!requireDemo(req, res, projectId, "owner")) return;
+      const input = await body(req) as { expectedVersion?: unknown; architecturalHouse?: unknown };
+      if (input.expectedVersion !== store.state.version) {
+        json(res, 409, { error: "Inventory changed in another tab. Refresh and retry.", version: store.state.version });
+        return;
+      }
+      if (!validateArchitecturalHouse(input.architecturalHouse)) {
+        return json(res, 400, { error: "The JSON must contain valid levels and at least one renderable room polygon." });
+      }
+      const revisionId = revisionForHouse(input.architecturalHouse);
+      const nextHouse = adaptArchitecturalHouse(PROJECT_ID, revisionId, input.architecturalHouse);
+
+      const backupPath = resolve(DATA_DIR, "architectural-house.json.bak");
+      await writeFile(backupPath, JSON.stringify(store.state.architecturalHouse, null, 2), { mode: 0o600 });
+      store.state.architecturalHouse = input.architecturalHouse;
+      store.state.currentRevision = "current";
+      store.state.house = nextHouse;
+      const validRoomIds = new Set(nextHouse.rooms.filter((room) => room.identityIsDurable).map((room) => room.id));
+      store.state.decisions = store.state.decisions.filter((decision) =>
+        decision.kind !== "link" || decision.houseRoomIds.every((id) => validRoomIds.has(id)),
+      );
+      refreshAutomaticMappings();
+      store.state.version += 1;
+      await store.save();
+      json(res, 200, snapshot());
+      return;
+    }
     if (resource === "decisions" && req.method === "POST") {
       if (!requireDemo(req, res, projectId, "owner")) return;
       const input = await body(req) as { expectedVersion?: unknown; decision?: unknown };
@@ -327,7 +413,9 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         return json(res, 400, { error: "Unknown fixture revision." });
       }
       store.state.currentRevision = input.revision;
-      store.state.house = await houseFromFixture(input.revision === "changed");
+      const revision = await houseFromFixture(input.revision === "changed");
+      store.state.architecturalHouse = revision.model;
+      store.state.house = revision.inventory;
       const currentRoomIds = new Set(store.state.house.rooms.filter((room) => room.identityIsDurable).map((room) => room.id));
       store.state.decisions = store.state.decisions.map((decision) => {
         const stillValid = decision.kind !== "link" || decision.houseRoomIds.every((id) => currentRoomIds.has(id));

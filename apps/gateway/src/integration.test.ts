@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { readFileSync } from "node:fs";
@@ -152,6 +152,7 @@ describe("gateway integration entry points", () => {
     const reopened = await createStore(join(tempDir, "gateway-state.json"), {
       projectId,
       currentRevision: "current",
+      architecturalHouse: runtime.store.state.architecturalHouse,
       house: runtime.store.state.house,
       loxone: runtime.store.state.loxone,
     });
@@ -211,5 +212,61 @@ describe("gateway integration entry points", () => {
       headers: { authorization: `Bearer ${bridgeToken}` },
     });
     expect(revokedState.status).toBe(401);
+  });
+
+  it("validates uploaded house JSON, updates the inventory, and backs up the previous model", async () => {
+    const currentResponse = await fetch(`${baseUrl}/api/projects/${projectId}/house`, { headers: ownerHeaders });
+    expect(currentResponse.status).toBe(200);
+    const current = await currentResponse.json() as { architecturalHouse: unknown };
+    const snapshotResponse = await fetch(`${baseUrl}/api/projects/${projectId}/snapshot`, { headers: ownerHeaders });
+    const snapshot = await snapshotResponse.json() as { version: number };
+
+    const invalid = await fetch(`${baseUrl}/api/projects/${projectId}/house`, {
+      method: "POST",
+      headers: ownerHeaders,
+      body: JSON.stringify({ expectedVersion: snapshot.version, architecturalHouse: { levels: [], rooms: [] } }),
+    });
+    expect(invalid.status).toBe(400);
+
+    const replacement = JSON.parse(readFileSync(resolve(process.cwd(), "fixtures/house.json"), "utf8")) as unknown;
+    const duplicateRoomIds = JSON.parse(JSON.stringify(replacement)) as { rooms: Array<{ id: string }> };
+    duplicateRoomIds.rooms[1]!.id = duplicateRoomIds.rooms[0]!.id;
+    const duplicate = await fetch(`${baseUrl}/api/projects/${projectId}/house`, {
+      method: "POST",
+      headers: ownerHeaders,
+      body: JSON.stringify({ expectedVersion: snapshot.version, architecturalHouse: duplicateRoomIds }),
+    });
+    expect(duplicate.status).toBe(400);
+
+    const updated = await fetch(`${baseUrl}/api/projects/${projectId}/house`, {
+      method: "POST",
+      headers: ownerHeaders,
+      body: JSON.stringify({ expectedVersion: snapshot.version, architecturalHouse: replacement }),
+    });
+    expect(updated.status).toBe(200);
+    expect((await updated.json() as { house: { revisionId: string } }).house.revisionId).toMatch(/^uploaded-/u);
+
+    const backup = JSON.parse(await readFile(join(tempDir, "architectural-house.json.bak"), "utf8")) as unknown;
+    expect(backup).toEqual(current.architecturalHouse);
+    const updatedHouse = await fetch(`${baseUrl}/api/projects/${projectId}/house`, { headers: ownerHeaders });
+    expect((await updatedHouse.json() as { architecturalHouse: unknown }).architecturalHouse).toEqual(replacement);
+  });
+
+  it("restores the changed fixture model when upgrading an older saved state", async () => {
+    const oldState = JSON.parse(await readFile(join(tempDir, "gateway-state.json"), "utf8")) as Record<string, unknown>;
+    delete oldState.architecturalHouse;
+    oldState.currentRevision = "changed";
+    const legacyPath = join(tempDir, "legacy-state.json");
+    await writeFile(legacyPath, JSON.stringify(oldState));
+    const changed = JSON.parse(readFileSync(resolve(process.cwd(), "fixtures/house-revised.json"), "utf8")) as unknown;
+    const initial = {
+      projectId,
+      currentRevision: "current" as const,
+      architecturalHouse: {},
+      house: runtime.store.state.house,
+      loxone: runtime.store.state.loxone,
+    };
+    const migrated = await createStore(legacyPath, initial, changed);
+    expect(migrated.state.architecturalHouse).toEqual(changed);
   });
 });

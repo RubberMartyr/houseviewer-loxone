@@ -1,10 +1,11 @@
 # HouseViewer Loxone bridge
 
-An early, fixture-backed integration demo for reconciling HouseViewer rooms with
-Loxone rooms and showing room-assigned controls. The verified viewer/backend
-identity contract is not available in the referenced source; production
-HouseViewer integration and Miniserver transport are therefore explicitly
-disabled. See [the integration findings](docs/houseviewer-integration.md).
+A LoxBerry plugin harness for viewing an `ArchitecturalHouse`, reconciling its
+rooms with Loxone rooms, and showing room-assigned controls. The actual
+HouseViewer renderer is bundled from a locally built package sourced from the
+private `vite-houseplan` repository; it does not need to be published to npm.
+The plugin can replace the house JSON after validation and keeps a backup of
+the previous model.
 
 ## Run locally
 
@@ -60,6 +61,6 @@ configured by this repository.
 See [`docs/setup.md`](docs/setup.md) for the architecture and exact development
 flow.
 
-To package the simulator harness for LoxBerry 4.x, see
+To package the viewer harness for LoxBerry 4.x, see
 [`docs/loxberry-plugin.md`](docs/loxberry-plugin.md). The plugin is still
 simulator-only; it does not connect to a real Miniserver.

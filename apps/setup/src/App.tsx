@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { HouseViewer, type HouseviewerJson } from "@ive/houseviewer";
 import type { HouseInventory, LoxoneControl, MappingDecision } from "@houseviewer/contracts";
 
 const DEMO_PROJECT_ID = "fixture-house";
@@ -70,6 +71,9 @@ export function App({
   const [drafts, setDrafts] = useState<Record<string, string[]>>({});
   const [editingId, setEditingId] = useState("");
   const [saving, setSaving] = useState(false);
+  const [architecturalHouse, setArchitecturalHouse] = useState<HouseviewerJson>();
+  const [uploadingHouse, setUploadingHouse] = useState(false);
+  const [houseStatus, setHouseStatus] = useState("");
 
   const refresh = useCallback(async () => {
     const response = await fetch(`${apiBase}/api/projects/${apiProjectId}/snapshot`, { headers: roleHeaders });
@@ -80,13 +84,21 @@ export function App({
     setMessage("");
   }, [apiBase, apiProjectId, roleHeaders]);
 
+  const refreshArchitecturalHouse = useCallback(async () => {
+    const response = await fetch(`${apiBase}/api/projects/${apiProjectId}/house`, { headers: roleHeaders });
+    if (!response.ok) throw new Error(`Could not read the ArchitecturalHouse JSON (${response.status}).`);
+    const data = await response.json() as { architecturalHouse: HouseviewerJson };
+    setArchitecturalHouse(data.architecturalHouse);
+  }, [apiBase, apiProjectId, roleHeaders]);
+
   useEffect(() => {
     void refresh().catch((error: unknown) => setMessage(error instanceof Error ? error.message : "Gateway is unavailable."));
+    void refreshArchitecturalHouse().catch((error: unknown) => setMessage(error instanceof Error ? error.message : "HouseViewer model is unavailable."));
     const timer = window.setInterval(() => {
       void refresh().catch(() => undefined);
     }, 1500);
     return () => window.clearInterval(timer);
-  }, [refresh]);
+  }, [refresh, refreshArchitecturalHouse]);
 
   const houseById = useMemo(
     () => new Map(snapshot?.house.rooms.map((room) => [room.id, room]) ?? []),
@@ -209,7 +221,40 @@ export function App({
     const data = await response.json() as Snapshot & { error?: string };
     if (!response.ok) throw new Error(data.error ?? "Could not load the fixture revision.");
     setSnapshot(data);
+    await refreshArchitecturalHouse();
     setSelectedRoomId("");
+  }
+
+  async function replaceHouse(file: File) {
+    if (!snapshot) throw new Error("Wait for the project inventory before updating the house.");
+    if (file.size > 7_500_000) throw new Error("House JSON must be no larger than 7.5 MB.");
+    setUploadingHouse(true);
+    setHouseStatus("Validating and saving the house JSON…");
+    setMessage("");
+    try {
+      let model: HouseviewerJson;
+      try {
+        model = JSON.parse(await file.text()) as HouseviewerJson;
+      } catch {
+        throw new Error("The selected file is not valid JSON.");
+      }
+      const response = await fetch(`${apiBase}/api/projects/${apiProjectId}/house`, {
+        method: "POST",
+        headers: roleHeaders,
+        body: JSON.stringify({ expectedVersion: snapshot.version, architecturalHouse: model }),
+      });
+      const data = await response.json() as Snapshot & { error?: string };
+      if (!response.ok) throw new Error(data.error ?? "House JSON could not be updated.");
+      setSnapshot(data);
+      setArchitecturalHouse(model);
+      setSelectedRoomId("");
+      setHouseStatus("House updated. The previous JSON is saved as a backup.");
+    } catch (error) {
+      setHouseStatus(error instanceof Error ? error.message : "House JSON could not be updated.");
+      throw error;
+    } finally {
+      setUploadingHouse(false);
+    }
   }
 
   async function operate(control: LoxoneControl) {
@@ -304,6 +349,31 @@ export function App({
       </section>
 
       {message && <div role="alert" className="notice">{message}</div>}
+
+      <section className="viewer-section card">
+        <div className="section-title">
+          <div><p className="eyebrow">HOUSEVIEWER</p><h2>House model</h2></div>
+          <label className="secondary house-upload">
+            {uploadingHouse ? "Validating…" : "Upload house JSON"}
+            <input
+              type="file"
+              accept=".json,application/json"
+              disabled={uploadingHouse}
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0];
+                event.currentTarget.value = "";
+                if (file) safeRun(() => replaceHouse(file));
+              }}
+            />
+          </label>
+        </div>
+        {houseStatus && <p className="house-status" role="status">{houseStatus}</p>}
+        <div className="viewer-frame">
+          {architecturalHouse
+            ? <HouseViewer model={architecturalHouse} />
+            : <p className="muted empty">Loading the saved ArchitecturalHouse model…</p>}
+        </div>
+      </section>
 
       <section className="summary-grid">
         <article className="card inventory-card">
@@ -473,11 +543,13 @@ export function App({
       </section>
 
       <footer>
-        <span>Fixture development harness · no live household data</span>
+        <span>HouseViewer model · simulated Loxone bridge</span>
         <div className="footer-actions">
-          <button className="text-button" onClick={() => safeRun(() => changeRevision(snapshot.house.revisionId.endsWith("2") ? "current" : "changed"))}>
-            Load {snapshot.house.revisionId.endsWith("2") ? "original" : "changed"} house revision
-          </button>
+          {snapshot.house.revisionId.startsWith("fixture-revision-") && (
+            <button className="text-button" onClick={() => safeRun(() => changeRevision(snapshot.house.revisionId.endsWith("2") ? "current" : "changed"))}>
+              Load {snapshot.house.revisionId.endsWith("2") ? "original" : "changed"} house revision
+            </button>
+          )}
           <button className="text-button danger" disabled={snapshot.bridge === "disconnected"} onClick={() => safeRun(revoke)}>Revoke bridge pairing</button>
         </div>
       </footer>
