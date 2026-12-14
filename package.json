@@ -1,0 +1,38 @@
+{
+  "name": "houseviewer-loxone",
+  "private": true,
+  "version": "0.1.0",
+  "engines": {
+    "node": "24.x",
+    "npm": ">=11 <12"
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev:demo": "concurrently -k -n gateway,bridge,setup -c blue,green,magenta \"npm:dev:gateway\" \"npm:dev:bridge\" \"npm:dev:setup\"",
+    "dev:gateway": "tsx watch apps/gateway/src/server.ts",
+    "dev:bridge": "tsx watch apps/bridge/src/server.ts",
+    "dev:setup": "vite --config apps/setup/vite.config.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "build": "npm run typecheck && vite build --config apps/setup/vite.config.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^5.0.0",
+    "concurrently": "^9.2.0",
+    "tsx": "^4.20.0",
+    "typescript": "~5.9.3",
+    "vite": "^7.1.0",
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "zod": "^4.1.0"
+  }
+}

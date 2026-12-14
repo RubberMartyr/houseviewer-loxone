@@ -1,0 +1,12 @@
+services:
+  houseviewer-loxone-demo:
+    build:
+      context: .
+    environment:
+      NODE_ENV: development
+      VITE_HOST: 0.0.0.0
+      DATA_DIR: ./data
+    ports:
+      - "127.0.0.1:5173:5173"
+    volumes:
+      - ./data:/workspace/data

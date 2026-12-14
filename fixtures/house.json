@@ -1,0 +1,95 @@
+{
+  "wallThickness": 0.2,
+  "levels": [
+    {
+      "id": "level-ground",
+      "name": "Ground floor",
+      "elevation": 0,
+      "height": 2.8,
+      "footprint": {
+        "id": "ground-footprint",
+        "outer": [
+          { "x": 0, "z": 0 },
+          { "x": 12, "z": 0 },
+          { "x": 12, "z": 10 },
+          { "x": 0, "z": 10 }
+        ]
+      },
+      "slab": { "thickness": 0.2, "inset": 0 }
+    },
+    {
+      "id": "level-first",
+      "name": "First floor",
+      "elevation": 2.8,
+      "height": 2.6,
+      "footprint": {
+        "id": "first-footprint",
+        "outer": [
+          { "x": 0, "z": 0 },
+          { "x": 12, "z": 0 },
+          { "x": 12, "z": 10 },
+          { "x": 0, "z": 10 }
+        ]
+      },
+      "slab": { "thickness": 0.2, "inset": 0 }
+    }
+  ],
+  "rooms": [
+    {
+      "id": "room-kitchen",
+      "name": "Keuken",
+      "levelId": "level-ground",
+      "polygon": [{ "x": 0, "z": 0 }, { "x": 4, "z": 0 }, { "x": 4, "z": 4 }, { "x": 0, "z": 4 }],
+      "edges": [{ "type": "wall" }, { "type": "wall" }, { "type": "wall" }, { "type": "wall" }]
+    },
+    {
+      "id": "room-living",
+      "name": "Woonkamer",
+      "levelId": "level-ground",
+      "polygon": [{ "x": 4, "z": 0 }, { "x": 9, "z": 0 }, { "x": 9, "z": 5 }, { "x": 4, "z": 5 }],
+      "edges": [{ "type": "open" }, { "type": "wall" }, { "type": "wall" }, { "type": "open" }]
+    },
+    {
+      "id": "room-dining",
+      "name": "Eetkamer",
+      "levelId": "level-ground",
+      "polygon": [{ "x": 4, "z": 5 }, { "x": 9, "z": 5 }, { "x": 9, "z": 9 }, { "x": 4, "z": 9 }],
+      "edges": [{ "type": "wall" }, { "type": "wall" }, { "type": "wall" }, { "type": "open" }]
+    },
+    {
+      "id": "room-bath-ground",
+      "name": "Badkamer",
+      "levelId": "level-ground",
+      "polygon": [{ "x": 9, "z": 0 }, { "x": 12, "z": 0 }, { "x": 12, "z": 3 }, { "x": 9, "z": 3 }],
+      "edges": [{ "type": "wall" }, { "type": "wall" }, { "type": "wall" }, { "type": "wall" }]
+    },
+    {
+      "id": "room-hall",
+      "name": "Inkomhal",
+      "levelId": "level-ground",
+      "polygon": [{ "x": 0, "z": 4 }, { "x": 4, "z": 4 }, { "x": 4, "z": 7 }, { "x": 0, "z": 7 }],
+      "edges": [{ "type": "wall" }, { "type": "wall" }, { "type": "wall" }, { "type": "wall" }]
+    },
+    {
+      "id": "room-bedroom-1",
+      "name": "Slaapkamer 1",
+      "levelId": "level-first",
+      "polygon": [{ "x": 0, "z": 0 }, { "x": 5, "z": 0 }, { "x": 5, "z": 5 }, { "x": 0, "z": 5 }],
+      "edges": [{ "type": "wall" }, { "type": "wall" }, { "type": "wall" }, { "type": "wall" }]
+    },
+    {
+      "id": "room-bedroom-2",
+      "name": "Slaapkamer 2",
+      "levelId": "level-first",
+      "polygon": [{ "x": 5, "z": 0 }, { "x": 10, "z": 0 }, { "x": 10, "z": 5 }, { "x": 5, "z": 5 }],
+      "edges": [{ "type": "wall" }, { "type": "wall" }, { "type": "wall" }, { "type": "wall" }]
+    },
+    {
+      "id": "room-bath-first",
+      "name": "Badkamer",
+      "levelId": "level-first",
+      "polygon": [{ "x": 10, "z": 0 }, { "x": 12, "z": 0 }, { "x": 12, "z": 3 }, { "x": 10, "z": 3 }],
+      "edges": [{ "type": "wall" }, { "type": "wall" }, { "type": "wall" }, { "type": "wall" }]
+    }
+  ]
+}
