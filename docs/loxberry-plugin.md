@@ -8,9 +8,10 @@ The plugin page and its narrow API proxy live under LoxBerry's authenticated
 `htmlauth` tree. The gateway and simulator bind only to `127.0.0.1`; no new LAN
 ports are opened.
 
-The package supports LoxBerry 4.0.0 or later on 64-bit ARM (`aarch64`) and
-`x86_64`. During installation it downloads the pinned Node.js 24.11.0 binary
-from `nodejs.org` and verifies it against the release SHA-256 manifest. The
+The package supports LoxBerry 4.0.0 or later on 32-bit ARMv7 (`armv7l`),
+64-bit ARM (`aarch64`), and `x86_64`. On ARMv7 it downloads Node.js 22.24.0;
+on 64-bit ARM and x86_64 it downloads Node.js 24.11.0. Each official
+`nodejs.org` archive is checked against its release SHA-256 manifest. The
 device needs outbound HTTPS access for the initial install. That runtime and
 the fixture decision state are stored in the plugin's persistent data
 directory, so routine plugin updates do not download Node again.
@@ -40,11 +41,14 @@ directory across plugin updates.
 The plugin declares LoxBerry automatic updates and checks the latest GitHub
 Release for `release.cfg`. After this workflow is merged to `main`, select
 `main` in **Actions → LoxBerry plugin release → Run workflow**. Enter a SemVer
-version without a `v` prefix (for example `0.1.0`). The workflow checks out
+version without a `v` prefix (for example `0.1.1`). The workflow checks out
 `main`, runs tests, builds the plugin, then creates a GitHub Release with the
-ZIP and updater manifest. The direct install URL for version `0.1.0` is
-`https://github.com/RubberMartyr/houseviewer-loxone/releases/download/0.1.0/houseviewer-loxone-0.1.0.zip`.
-LoxBerry can use that URL for installation and the manifest for later updates.
+ZIP and updater manifest. The release asset URL follows this format:
+`https://github.com/RubberMartyr/houseviewer-loxone/releases/download/<version>/houseviewer-loxone-<version>.zip`.
+Because this repository is private, LoxBerry cannot fetch that URL or the
+automatic-update manifest anonymously. Until a public package location is
+configured, download the ZIP while authenticated to GitHub and install it
+through **Browse file** in LoxBerry.
 
 The workflow runs only when manually requested. It does not upload or retain
 GitHub Actions artifacts; the ZIP and `release.cfg` are stored as the GitHub
@@ -59,9 +63,9 @@ runtime.
 
 ## Validation boundary
 
-CI checks the archive layout, bundles the UI and both Node services, and runs
-the existing test suite. No LoxBerry installation or physical Miniserver was
-available for testing this plugin lifecycle. The archive is therefore a
-packaging preview, not a claim of installation verification on hardware. Real
-Gen 1 authentication, structure-file transport, and live controls remain
+CI checks the archive layout, bundles the UI and both Node services for Node.js
+22 compatibility, and runs the existing test suite. The ARMv7 runtime mapping
+uses the official Node.js 22.24.0 Linux ARMv7 archive and checksum. The package
+has not yet been installed on physical LoxBerry hardware. Real Gen 1
+authentication, structure-file transport, and live controls remain
 unimplemented; see [the hardware checklist](hardware-verification.md).

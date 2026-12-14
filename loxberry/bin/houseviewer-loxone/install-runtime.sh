@@ -4,18 +4,27 @@ set -euo pipefail
 PDIR=${1:?Plugin folder is required}
 DATA_DIR="$LBPDATA/$PDIR"
 RUNTIME_DIR="$DATA_DIR/runtime"
-NODE_VERSION=24.11.0
-NODE_RELEASE="v$NODE_VERSION"
 
 case "$(uname -m)" in
-    aarch64) NODE_ARCH=arm64 ;;
-    x86_64) NODE_ARCH=x64 ;;
+    armv7l)
+        NODE_ARCH=armv7l
+        NODE_VERSION=22.24.0
+        ;;
+    aarch64)
+        NODE_ARCH=arm64
+        NODE_VERSION=24.11.0
+        ;;
+    x86_64)
+        NODE_ARCH=x64
+        NODE_VERSION=24.11.0
+        ;;
     *)
         echo "<ERROR> Unsupported processor architecture: $(uname -m)"
         exit 2
         ;;
 esac
 
+NODE_RELEASE="v$NODE_VERSION"
 NODE_BIN="$RUNTIME_DIR/node"
 if [ -x "$NODE_BIN" ] && [ "$("$NODE_BIN" --version)" = "v$NODE_VERSION" ]; then
     exit 0
