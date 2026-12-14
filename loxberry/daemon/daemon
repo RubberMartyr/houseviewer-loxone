@@ -1,0 +1,14 @@
+#!/bin/bash
+set -euo pipefail
+
+PDIR=${PLUGINDIR:-}
+if [ -z "$PDIR" ]; then
+    echo "LoxBerry did not provide the plugin installation folder."
+    exit 1
+fi
+
+sudo -u loxberry env \
+    LBPBIN="$LBPBIN" \
+    LBPDATA="$LBPDATA" \
+    LBPLOG="$LBPLOG" \
+    "$LBPBIN/$PDIR/houseviewer-loxone/start.sh" "$PDIR"

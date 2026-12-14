@@ -1,0 +1,10 @@
+{
+  "name": "@houseviewer/gateway",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@houseviewer/contracts": "0.1.0",
+    "@houseviewer/matching": "0.1.0"
+  }
+}

@@ -1,0 +1,463 @@
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
+import { randomBytes } from "node:crypto";
+import {
+  LoxoneInventorySchema,
+  MappingDecisionSchema,
+  PairingRequestSchema,
+  type HouseInventory,
+  type LoxoneInventory,
+} from "@houseviewer/contracts";
+import { adaptArchitecturalHouse } from "@houseviewer/contracts/houseviewer";
+import { matchRooms } from "@houseviewer/matching";
+import { createStore, hashBridgeToken, newBridgeCredentials, type DemoCommand } from "./store.js";
+
+const ROOT = resolve(fileURLToPath(new URL("../../../", import.meta.url)));
+const PROJECT_ID = process.env.DEMO_PROJECT_ID ?? "fixture-house";
+const DATA_DIR = resolve(process.env.DATA_DIR ?? "data");
+const DATA_FILE = resolve(DATA_DIR, "gateway-state.json");
+const PORT = Number(process.env.GATEWAY_PORT ?? 5180);
+const DEMO_AUTH = process.env.DEMO_AUTH !== "false";
+const EXAMPLE_ORIGINS = new Set(["http://127.0.0.1:5173", "http://localhost:5173"]);
+
+if (process.env.NODE_ENV === "production" && DEMO_AUTH) {
+  throw new Error("DEMO_AUTH is not permitted in production. Configure a verified production identity provider.");
+}
+if (process.env.NODE_ENV === "production") {
+  throw new Error("Production HouseViewer authorization is unverified; gateway production mode is disabled.");
+}
+
+async function loadJson(path: string): Promise<unknown> {
+  return JSON.parse(await readFile(path, "utf8")) as unknown;
+}
+
+const houseFromFixture = async (changed: boolean): Promise<HouseInventory> => {
+  const fixture = await loadJson(resolve(ROOT, `fixtures/house${changed ? "-revised" : ""}.json`));
+  return adaptArchitecturalHouse(PROJECT_ID, changed ? "fixture-revision-2" : "fixture-revision-1", fixture);
+};
+
+const initialLoxone = LoxoneInventorySchema.parse({
+  schemaVersion: 1,
+  source: "loxone",
+  inventoryVersion: "awaiting-bridge",
+  rooms: [],
+  controls: [],
+});
+const store = await createStore(DATA_FILE, {
+  projectId: PROJECT_ID,
+  currentRevision: "current",
+  house: await houseFromFixture(false),
+  loxone: initialLoxone,
+});
+const initialNow = new Date().toISOString();
+for (const control of store.state.loxone.controls) {
+  if (control.capabilities.includes("switch")) {
+    store.state.states[control.id] ??= { value: false, updatedAt: initialNow };
+  } else if (control.capabilities.includes("temperature")) {
+    store.state.states[control.id] ??= { value: 20.5, updatedAt: initialNow };
+  }
+}
+await store.save();
+
+function json(res: ServerResponse, status: number, value: unknown): void {
+  const body = JSON.stringify(value);
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+    "content-length": Buffer.byteLength(body),
+  });
+  res.end(body);
+}
+
+async function body(req: IncomingMessage): Promise<unknown> {
+  let raw = "";
+  for await (const chunk of req) {
+    raw += chunk.toString();
+    if (raw.length > 128_000) throw new Error("Request body exceeds 128 KB.");
+  }
+  return raw ? JSON.parse(raw) as unknown : {};
+}
+
+function cors(req: IncomingMessage, res: ServerResponse): boolean {
+  const origin = req.headers.origin;
+  if (origin && EXAMPLE_ORIGINS.has(origin)) {
+    res.setHeader("access-control-allow-origin", origin);
+    res.setHeader("vary", "Origin");
+    res.setHeader("access-control-allow-methods", "GET, POST, DELETE, OPTIONS");
+    res.setHeader("access-control-allow-headers", "content-type, x-demo-role, x-demo-project, authorization");
+  }
+  if (req.method === "OPTIONS") {
+    res.writeHead(204);
+    res.end();
+    return true;
+  }
+  return false;
+}
+
+function isLoopback(req: IncomingMessage): boolean {
+  return ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "");
+}
+
+function requireDemo(req: IncomingMessage, res: ServerResponse, projectId: string, access: "read" | "owner" | "operate"): boolean {
+  if (!DEMO_AUTH || !isLoopback(req)) {
+    json(res, 503, { error: "Demo identity is loopback-only; production authentication is not configured." });
+    return false;
+  }
+  const role = req.headers["x-demo-role"];
+  const scopedProject = req.headers["x-demo-project"];
+  if (typeof scopedProject !== "string" || scopedProject !== projectId || projectId !== PROJECT_ID) {
+    json(res, 403, { error: "This identity is not authorized for the requested project." });
+    return false;
+  }
+  const allowed = access === "read"
+    ? role === "owner" || role === "reader" || role === "operator"
+    : access === "owner"
+      ? role === "owner"
+      : role === "owner" || role === "operator";
+  if (!allowed) {
+    json(res, 403, { error: "This identity does not have the required permission." });
+    return false;
+  }
+  return true;
+}
+
+function activeInstallationForToken(token: string | undefined) {
+  if (!token) return undefined;
+  const tokenHash = hashBridgeToken(token);
+  return store.state.installations.find((installation) =>
+    !installation.revokedAt &&
+    installation.projectId === PROJECT_ID &&
+    installation.tokenHash === tokenHash,
+  );
+}
+
+function requireBridge(req: IncomingMessage, res: ServerResponse) {
+  const token = req.headers.authorization?.replace(/^Bearer\s+/u, "");
+  const installation = activeInstallationForToken(token);
+  if (!installation) {
+    json(res, 401, { error: "Bridge is not paired or has been revoked." });
+    return undefined;
+  }
+  installation.lastSeenAt = new Date().toISOString();
+  return installation;
+}
+
+function currentHouse(): HouseInventory {
+  return store.state.house;
+}
+
+function refreshAutomaticMappings(): void {
+  const result = matchRooms(
+    store.state.house,
+    store.state.loxone,
+    store.state.decisions,
+    store.state.automaticMappings,
+  );
+  const matchedIds = new Set(result.automatic.map((link) => link.loxoneRoomId));
+  const decidedIds = new Set(store.state.decisions.map((decision) => decision.loxoneRoomId));
+  const presentLoxoneIds = new Set(store.state.loxone.rooms.map((room) => room.id));
+  const retained = store.state.automaticMappings.filter((mapping) =>
+    presentLoxoneIds.has(mapping.loxoneRoomId) &&
+    !decidedIds.has(mapping.loxoneRoomId) &&
+    !matchedIds.has(mapping.loxoneRoomId),
+  );
+  const latest = result.automatic.map((link) => ({
+    loxoneRoomId: link.loxoneRoomId,
+    houseRoomIds: link.houseRoomIds,
+    revisionLastVerified: store.state.house.revisionId,
+  }));
+  store.state.automaticMappings = [
+    ...retained,
+    ...latest.filter((mapping) => !retained.some((entry) => entry.loxoneRoomId === mapping.loxoneRoomId)),
+  ];
+}
+
+function snapshot() {
+  const house = currentHouse();
+  const loxone = store.state.loxone;
+  const matching = matchRooms(house, loxone, store.state.decisions, store.state.automaticMappings);
+  const newestSeen = Math.max(
+    0,
+    ...store.state.installations
+      .filter((entry) => !entry.revokedAt)
+      .map((entry) => Date.parse(entry.lastSeenAt ?? "") || 0),
+  );
+  const connected = newestSeen > 0 && Date.now() - newestSeen < 5_000;
+  return {
+    projectId: PROJECT_ID,
+    house,
+    loxone,
+    matching,
+    decisions: store.state.decisions,
+    version: store.state.version,
+    bridge: connected ? "connected" : newestSeen ? "stale" : "disconnected",
+    states: store.state.states,
+    commands: store.state.commands,
+    controlsByRoom: Object.fromEntries(loxone.rooms.map((room) => [
+      room.id,
+      loxone.controls.filter((control) => control.roomId === room.id),
+    ])),
+  };
+}
+
+async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  if (cors(req, res)) return;
+  const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
+  const path = url.pathname;
+  if (req.method === "GET" && path === "/api/health") {
+    json(res, 200, { ok: true, service: "gateway", productionEnabled: false });
+    return;
+  }
+  if (req.method === "POST" && path === "/api/pairings") {
+    const parsed = PairingRequestSchema.safeParse(await body(req));
+    if (!parsed.success) return json(res, 400, { error: "Invalid pairing request." });
+    if (!requireDemo(req, res, parsed.data.projectId, "owner")) return;
+    store.state.pairings = store.state.pairings.filter((entry) => Date.parse(entry.expiresAt) > Date.now());
+    const code = randomPairingCode();
+    const expiresAt = new Date(Date.now() + 5 * 60_000).toISOString();
+    store.state.pairings.push({ code, projectId: parsed.data.projectId, expiresAt });
+    await store.save();
+    json(res, 201, { code, expiresAt, projectId: parsed.data.projectId });
+    return;
+  }
+
+  if (req.method === "POST" && path === "/api/bridge/pair") {
+    if (!isLoopback(req)) return json(res, 403, { error: "Demo pairing is loopback-only." });
+    const input = await body(req) as { code?: unknown };
+    const code = typeof input.code === "string" ? input.code : "";
+    const index = store.state.pairings.findIndex((entry) => entry.code === code);
+    if (index < 0) return json(res, 404, { error: "Pairing code is invalid, expired, or already used." });
+    const pairing = store.state.pairings[index]!;
+    if (Date.parse(pairing.expiresAt) <= Date.now()) {
+      store.state.pairings.splice(index, 1);
+      await store.save();
+      return json(res, 410, { error: "Pairing code expired." });
+    }
+    store.state.pairings.splice(index, 1);
+    const credentials = newBridgeCredentials();
+    const installationId = `installation-${randomPairingCode()}`;
+    store.state.installations = store.state.installations.filter((entry) => entry.revokedAt);
+    store.state.installations.push({
+      id: installationId,
+      projectId: pairing.projectId,
+      tokenHash: credentials.tokenHash,
+      lastSeenAt: new Date().toISOString(),
+    });
+    store.state.version += 1;
+    await store.save();
+    json(res, 200, { installationId, projectId: pairing.projectId, token: credentials.token });
+    return;
+  }
+
+  const projectPath = path.match(/^\/api\/projects\/([^/]+)(?:\/(.*))?$/u);
+  if (projectPath) {
+    const projectId = decodeURIComponent(projectPath[1]!);
+    const resource = projectPath[2] ?? "";
+    if (resource === "snapshot" && req.method === "GET") {
+      if (!requireDemo(req, res, projectId, "read")) return;
+      if (url.searchParams.get("revision") === "changed" && store.state.currentRevision === "current") {
+        json(res, 409, { error: "Load the changed fixture using the owner action before reading it." });
+        return;
+      }
+      json(res, 200, snapshot());
+      return;
+    }
+    if (resource === "decisions" && req.method === "POST") {
+      if (!requireDemo(req, res, projectId, "owner")) return;
+      const input = await body(req) as { expectedVersion?: unknown; decision?: unknown };
+      if (input.expectedVersion !== store.state.version) {
+        json(res, 409, { error: "Inventory changed in another tab. Refresh and retry.", version: store.state.version });
+        return;
+      }
+      const parsed = MappingDecisionSchema.safeParse(input.decision);
+      if (!parsed.success) return json(res, 400, { error: "Invalid mapping decision." });
+      const decision = parsed.data;
+      if (!store.state.loxone.rooms.some((room) => room.id === decision.loxoneRoomId)) {
+        return json(res, 404, { error: "Loxone room is no longer present." });
+      }
+      if (decision.kind === "link") {
+        const roomIds = new Set(store.state.house.rooms.map((room) => room.id));
+        if (!decision.houseRoomIds.length || decision.houseRoomIds.some((id) => !roomIds.has(id))) {
+          return json(res, 400, { error: "Choose one or more current HouseViewer rooms." });
+        }
+      }
+      const conflict = store.state.decisions.find((entry) =>
+        entry.loxoneRoomId !== decision.loxoneRoomId &&
+        entry.kind === "link" &&
+        entry.houseRoomIds.some((id) => decision.houseRoomIds.includes(id)),
+      );
+      if (decision.kind === "link" && conflict) {
+        return json(res, 409, { error: "That room is already linked. Use a shared-zone choice only for controls that should be shared." });
+      }
+      store.state.decisions = store.state.decisions.filter((entry) => entry.loxoneRoomId !== decision.loxoneRoomId);
+      store.state.decisions.push({ ...decision, revisionLastVerified: store.state.house.revisionId });
+      store.state.automaticMappings = store.state.automaticMappings.filter((entry) => entry.loxoneRoomId !== decision.loxoneRoomId);
+      refreshAutomaticMappings();
+      store.state.version += 1;
+      await store.save();
+      json(res, 200, snapshot());
+      return;
+    }
+    const undoPath = resource.match(/^decisions\/([^/]+)$/u);
+    if (undoPath && req.method === "DELETE") {
+      if (!requireDemo(req, res, projectId, "owner")) return;
+      const input = await body(req) as { expectedVersion?: unknown };
+      if (input.expectedVersion !== store.state.version) {
+        json(res, 409, { error: "Inventory changed in another tab. Refresh and retry.", version: store.state.version });
+        return;
+      }
+      const id = decodeURIComponent(undoPath[1]!);
+      store.state.decisions = store.state.decisions.filter((entry) => entry.loxoneRoomId !== id);
+      refreshAutomaticMappings();
+      store.state.version += 1;
+      await store.save();
+      json(res, 200, snapshot());
+      return;
+    }
+    if (resource === "house/revision" && req.method === "POST") {
+      if (!requireDemo(req, res, projectId, "owner")) return;
+      const input = await body(req) as { revision?: unknown; expectedVersion?: unknown };
+      if (input.expectedVersion !== store.state.version) {
+        json(res, 409, { error: "Inventory changed in another tab. Refresh and retry.", version: store.state.version });
+        return;
+      }
+      if (input.revision !== "current" && input.revision !== "changed") {
+        return json(res, 400, { error: "Unknown fixture revision." });
+      }
+      store.state.currentRevision = input.revision;
+      store.state.house = await houseFromFixture(input.revision === "changed");
+      const currentRoomIds = new Set(store.state.house.rooms.filter((room) => room.identityIsDurable).map((room) => room.id));
+      store.state.decisions = store.state.decisions.map((decision) => {
+        const stillValid = decision.kind !== "link" || decision.houseRoomIds.every((id) => currentRoomIds.has(id));
+        return stillValid
+          ? { ...decision, revisionLastVerified: store.state.house.revisionId }
+          : decision;
+      });
+      refreshAutomaticMappings();
+      store.state.version += 1;
+      await store.save();
+      json(res, 200, snapshot());
+      return;
+    }
+    if (resource === "commands" && req.method === "POST") {
+      if (!requireDemo(req, res, projectId, "operate")) return;
+      const input = await body(req) as { requestId?: unknown; controlId?: unknown; desiredState?: unknown; expiresAt?: unknown };
+      const controlId = typeof input.controlId === "string" ? input.controlId : "";
+      const control = store.state.loxone.controls.find((item) => item.id === controlId);
+      const expiresAt = typeof input.expiresAt === "string" ? Date.parse(input.expiresAt) : Number.NaN;
+      if (
+        typeof input.requestId !== "string" ||
+        typeof input.desiredState !== "boolean" ||
+        !control?.capabilities.includes("switch") ||
+        !control.actionIds.on ||
+        !control.actionIds.off ||
+        !Number.isFinite(expiresAt) ||
+        expiresAt <= Date.now() ||
+        expiresAt > Date.now() + 10_000
+      ) {
+        return json(res, 400, { error: "Only a supported switch desired-state command expiring within 10 seconds is accepted." });
+      }
+      if (store.state.commands.some((command) => command.requestId === input.requestId)) {
+        return json(res, 409, { error: "Request ID has already been used." });
+      }
+      const command: DemoCommand = {
+        requestId: input.requestId,
+        projectId,
+        controlId,
+        desiredState: input.desiredState,
+        expiresAt: new Date(expiresAt).toISOString(),
+        status: "pending",
+        createdAt: new Date().toISOString(),
+      };
+      store.state.commands.push(command);
+      await store.save();
+      json(res, 202, { requestId: command.requestId, status: command.status, expiresAt: command.expiresAt });
+      return;
+    }
+    if (resource === "installations/revoke" && req.method === "POST") {
+      if (!requireDemo(req, res, projectId, "owner")) return;
+      for (const installation of store.state.installations) {
+        if (installation.projectId === projectId && !installation.revokedAt) installation.revokedAt = new Date().toISOString();
+      }
+      store.state.version += 1;
+      await store.save();
+      json(res, 200, { revoked: true, version: store.state.version });
+      return;
+    }
+  }
+
+  const bridgeToken = req.headers.authorization?.replace(/^Bearer\s+/u, "");
+  const installation = activeInstallationForToken(bridgeToken);
+  if (path.startsWith("/api/bridge/") && path !== "/api/bridge/pair") {
+    if (!installation) return json(res, 401, { error: "Bridge is not paired or has been revoked." });
+    installation.lastSeenAt = new Date().toISOString();
+    if (path === "/api/bridge/heartbeat" && req.method === "POST") {
+      await store.save();
+      json(res, 200, { ok: true });
+      return;
+    }
+    if (path === "/api/bridge/inventory" && req.method === "POST") {
+      const input = await body(req) as { inventory?: unknown };
+      const valid = LoxoneInventorySchema.safeParse(input.inventory);
+      if (!valid.success) return json(res, 400, { error: "Invalid Loxone inventory payload." });
+      store.state.loxone = valid.data as LoxoneInventory;
+      refreshAutomaticMappings();
+      store.state.version += 1;
+      await store.save();
+      json(res, 200, { ok: true, version: store.state.version });
+      return;
+    }
+    if (path === "/api/bridge/commands" && req.method === "GET") {
+      const commands: DemoCommand[] = [];
+      for (const command of store.state.commands) {
+        if (command.status === "pending" && Date.parse(command.expiresAt) <= Date.now()) command.status = "unknown";
+        else if (command.status === "pending") commands.push(command);
+      }
+      await store.save();
+      json(res, 200, { commands });
+      return;
+    }
+    if (path === "/api/bridge/state" && req.method === "POST") {
+      const input = await body(req) as {
+        controlId?: unknown;
+        value?: unknown;
+        requestId?: unknown;
+      };
+      const controlId = typeof input.controlId === "string" ? input.controlId : "";
+      const control = store.state.loxone.controls.find((item) => item.id === controlId);
+      const allowedValue = typeof input.value === "boolean" || (typeof input.value === "number" && Number.isFinite(input.value));
+      if (!control || !allowedValue) return json(res, 400, { error: "Unsupported state update." });
+      store.state.states[controlId] = { value: input.value as boolean | number, updatedAt: new Date().toISOString() };
+      if (typeof input.requestId === "string") {
+        const command = store.state.commands.find((entry) => entry.requestId === input.requestId);
+        if (command && command.status === "pending" && Date.parse(command.expiresAt) > Date.now() && command.controlId === controlId && command.desiredState === input.value) {
+          command.status = "confirmed";
+        }
+      }
+      await store.save();
+      json(res, 200, { ok: true });
+      return;
+    }
+  }
+
+  json(res, 404, { error: "Not found." });
+}
+
+function randomPairingCode(): string {
+  return randomBytes(5).toString("hex").toUpperCase();
+}
+
+const server = createServer((req, res) => {
+  void handle(req, res).catch((error: unknown) => {
+    const message = error instanceof Error ? error.message : "Unexpected gateway error.";
+    json(res, 500, { error: message });
+  });
+});
+
+server.listen(PORT, "127.0.0.1", () => {
+  console.log(`Gateway listening on http://127.0.0.1:${PORT} (demo mode, loopback only)`);
+});
+
+export { server, store, snapshot };

@@ -1,0 +1,215 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { structureToInventory } from "../../bridge/src/loxone.js";
+import { createStore } from "./store.js";
+
+const projectId = "fixture-house";
+const ownerHeaders = {
+  "content-type": "application/json",
+  "x-demo-project": projectId,
+  "x-demo-role": "owner",
+};
+let baseUrl = "";
+let tempDir = "";
+let runtime: typeof import("./server.js");
+let bridgeToken = "";
+
+describe("gateway integration entry points", () => {
+  beforeAll(async () => {
+    tempDir = await mkdtemp(join(tmpdir(), "houseviewer-gateway-test-"));
+    process.env.DATA_DIR = tempDir;
+    process.env.GATEWAY_PORT = "0";
+    process.env.DEMO_AUTH = "true";
+    process.env.DEMO_PROJECT_ID = projectId;
+    runtime = await import("./server.js");
+    await new Promise<void>((resolveReady) => {
+      if (runtime.server.listening) return resolveReady();
+      runtime.server.once("listening", resolveReady);
+    });
+    const address = runtime.server.address();
+    if (!address || typeof address === "string") throw new Error("Gateway did not bind a TCP port.");
+    baseUrl = `http://127.0.0.1:${address.port}`;
+
+    const pair = await fetch(`${baseUrl}/api/pairings`, {
+      method: "POST",
+      headers: ownerHeaders,
+      body: JSON.stringify({ projectId }),
+    });
+    expect(pair.status).toBe(201);
+    const pairing = await pair.json() as { code: string };
+    const bridgeResponse = await fetch(`${baseUrl}/api/bridge/pair`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ code: pairing.code }),
+    });
+    expect(bridgeResponse.status).toBe(200);
+    const installation = await bridgeResponse.json() as { token: string };
+    bridgeToken = installation.token;
+    const replayPair = await fetch(`${baseUrl}/api/bridge/pair`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ code: pairing.code }),
+    });
+    expect(replayPair.status).toBe(404);
+    const fixture = JSON.parse(readFileSync(resolve(process.cwd(), "fixtures/loxone-structure.json"), "utf8")) as unknown;
+    const inventory = structureToInventory(fixture);
+    await fetch(`${baseUrl}/api/bridge/inventory`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${bridgeToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ inventory }),
+    });
+  });
+
+  afterAll(async () => {
+    if (runtime?.server.listening) await new Promise<void>((resolveClose, reject) => {
+      runtime.server.close((error) => error ? reject(error) : resolveClose());
+    });
+    if (tempDir) await rm(tempDir, { recursive: true, force: true });
+  });
+
+  it("pairs once, scopes household reads to the project, and rejects unauthenticated or foreign access", async () => {
+    const snapshot = await fetch(`${baseUrl}/api/projects/${projectId}/snapshot`, { headers: ownerHeaders });
+    expect(snapshot.status).toBe(200);
+    expect((await snapshot.json() as { loxone: { rooms: unknown[] } }).loxone.rooms.length).toBe(7);
+
+    const anonymous = await fetch(`${baseUrl}/api/projects/${projectId}/snapshot`);
+    const foreign = await fetch(`${baseUrl}/api/projects/another-house/snapshot`, { headers: ownerHeaders });
+    expect(anonymous.status).toBe(403);
+    expect(foreign.status).toBe(403);
+    const anonymousCommand = await fetch(`${baseUrl}/api/projects/${projectId}/commands`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    expect(anonymousCommand.status).toBe(403);
+    const foreignCommand = await fetch(`${baseUrl}/api/projects/another-house/commands`, {
+      method: "POST",
+      headers: ownerHeaders,
+      body: JSON.stringify({}),
+    });
+    expect(foreignCommand.status).toBe(403);
+  });
+
+  it("persists room decisions and enforces versions, expiry, and revocation", async () => {
+    const response = await fetch(`${baseUrl}/api/projects/${projectId}/snapshot`, { headers: ownerHeaders });
+    const current = await response.json() as { version: number };
+    const decision = {
+      loxoneRoomId: "00000001-0000-0000-0000-000000000001",
+      kind: "link",
+      houseRoomIds: ["room-kitchen"],
+      origin: "user",
+      updatedAt: new Date().toISOString(),
+    };
+    const saved = await fetch(`${baseUrl}/api/projects/${projectId}/decisions`, {
+      method: "POST",
+      headers: ownerHeaders,
+      body: JSON.stringify({ expectedVersion: current.version, decision }),
+    });
+    expect(saved.status).toBe(200);
+    const savedSnapshot = await saved.json() as { version: number };
+    const stale = await fetch(`${baseUrl}/api/projects/${projectId}/decisions`, {
+      method: "POST",
+      headers: ownerHeaders,
+      body: JSON.stringify({ expectedVersion: current.version, decision }),
+    });
+    expect(stale.status).toBe(409);
+
+    const livingDecision = {
+      loxoneRoomId: "00000001-0000-0000-0000-000000000002",
+      kind: "link",
+      houseRoomIds: ["room-living"],
+      origin: "user",
+      updatedAt: new Date().toISOString(),
+    };
+    const savedLiving = await fetch(`${baseUrl}/api/projects/${projectId}/decisions`, {
+      method: "POST",
+      headers: ownerHeaders,
+      body: JSON.stringify({ expectedVersion: savedSnapshot.version, decision: livingDecision }),
+    });
+    const livingSnapshot = await savedLiving.json() as { version: number };
+    const reload = JSON.parse(await readFile(join(tempDir, "gateway-state.json"), "utf8")) as { decisions: Array<{ loxoneRoomId: string; revisionLastVerified?: string }> };
+    expect(reload.decisions[0]?.loxoneRoomId).toBe(decision.loxoneRoomId);
+    expect(reload.decisions[0]?.revisionLastVerified).toBe("fixture-revision-1");
+
+    const splitRevision = await fetch(`${baseUrl}/api/projects/${projectId}/house/revision`, {
+      method: "POST",
+      headers: ownerHeaders,
+      body: JSON.stringify({ expectedVersion: livingSnapshot.version, revision: "changed" }),
+    });
+    expect(splitRevision.status).toBe(200);
+    const splitSnapshot = await splitRevision.json() as {
+      matching: { confirmed: Array<{ loxoneRoomId: string }>; review: Array<{ loxoneRoomId: string; reason: string }> };
+      version: number;
+    };
+    expect(splitSnapshot.matching.confirmed.map((entry) => entry.loxoneRoomId)).toContain(decision.loxoneRoomId);
+    expect(splitSnapshot.matching.review).toContainEqual(expect.objectContaining({
+      loxoneRoomId: livingDecision.loxoneRoomId,
+      reason: expect.stringContaining("previously linked"),
+    }));
+    const reopened = await createStore(join(tempDir, "gateway-state.json"), {
+      projectId,
+      currentRevision: "current",
+      house: runtime.store.state.house,
+      loxone: runtime.store.state.loxone,
+    });
+    expect(reopened.state.decisions.find((entry) => entry.loxoneRoomId === decision.loxoneRoomId)?.revisionLastVerified)
+      .toBe("fixture-revision-2");
+
+    const expired = await fetch(`${baseUrl}/api/projects/${projectId}/commands`, {
+      method: "POST",
+      headers: ownerHeaders,
+      body: JSON.stringify({
+        requestId: "expired-command",
+        controlId: "10000001-0000-0000-0000-000000000003",
+        desiredState: true,
+        expiresAt: new Date(Date.now() - 1).toISOString(),
+      }),
+    });
+    expect(expired.status).toBe(400);
+
+    const shortCommand = await fetch(`${baseUrl}/api/projects/${projectId}/commands`, {
+      method: "POST",
+      headers: ownerHeaders,
+      body: JSON.stringify({
+        requestId: "short-lived-command",
+        controlId: "10000001-0000-0000-0000-000000000003",
+        desiredState: true,
+        expiresAt: new Date(Date.now() + 150).toISOString(),
+      }),
+    });
+    expect(shortCommand.status).toBe(202);
+    await new Promise((resolveWait) => setTimeout(resolveWait, 200));
+    const afterExpiry = await fetch(`${baseUrl}/api/bridge/commands`, {
+      headers: { authorization: `Bearer ${bridgeToken}` },
+    });
+    expect((await afterExpiry.json() as { commands: unknown[] }).commands).toHaveLength(0);
+    const reconnect = await fetch(`${baseUrl}/api/bridge/heartbeat`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${bridgeToken}` },
+    });
+    expect(reconnect.status).toBe(200);
+    const afterReconnect = await fetch(`${baseUrl}/api/bridge/commands`, {
+      headers: { authorization: `Bearer ${bridgeToken}` },
+    });
+    expect((await afterReconnect.json() as { commands: unknown[] }).commands).toHaveLength(0);
+
+    const revoke = await fetch(`${baseUrl}/api/projects/${projectId}/installations/revoke`, {
+      method: "POST",
+      headers: ownerHeaders,
+      body: "{}",
+    });
+    expect(revoke.status).toBe(200);
+    const disconnected = await fetch(`${baseUrl}/api/bridge/heartbeat`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${bridgeToken}` },
+    });
+    expect(disconnected.status).toBe(401);
+    const revokedState = await fetch(`${baseUrl}/api/bridge/commands`, {
+      headers: { authorization: `Bearer ${bridgeToken}` },
+    });
+    expect(revokedState.status).toBe(401);
+  });
+});
