@@ -59,6 +59,6 @@ describe("Loxone WebSocket framing", () => {
     await socket.open();
     const result = socket.request("request");
     FakeSocket.latest.message(Uint8Array.from([1, 2, 3]).buffer);
-    await expect(result).rejects.toThrow("Invalid Miniserver WebSocket message.");
+    await expect(result).rejects.toThrow("Invalid Miniserver WebSocket message");
   });
 });

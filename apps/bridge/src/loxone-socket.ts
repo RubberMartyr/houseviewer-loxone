@@ -27,8 +27,8 @@ export class LoxoneSocket {
     socket.binaryType = "arraybuffer";
     this.socket = socket;
     socket.addEventListener("message", (event) => {
-      this.messageChain = this.messageChain.then(() => this.receive(event.data)).catch(() => {
-        this.fail("Invalid Miniserver WebSocket message.");
+      this.messageChain = this.messageChain.then(() => this.receive(event.data)).catch((error: unknown) => {
+        this.fail(`Invalid Miniserver WebSocket message (${error instanceof Error ? error.message : "unknown"}).`);
       });
     });
     socket.addEventListener("close", () => this.fail("Miniserver disconnected."));
@@ -96,7 +96,7 @@ export class LoxoneSocket {
       : data instanceof Blob ? Buffer.from(await data.arrayBuffer())
         : undefined;
     if (!this.header) {
-      if (!bytes || bytes.length !== 8 || bytes[0] !== 3) throw new Error("Invalid header.");
+      if (!bytes || bytes.length !== 8 || bytes[0] !== 3) throw new Error(`Invalid header (${bytes ? `${bytes.length} bytes, first ${bytes[0]}` : "text"}).`);
       const type = bytes[1]!;
       if (bytes[2]! & 1) return;
       const length = bytes.readUInt32LE(4);
@@ -112,12 +112,13 @@ export class LoxoneSocket {
     const header = this.header;
     this.header = undefined;
     const payload = typeof data === "string" ? Buffer.from(data, "utf8") : bytes;
-    if (!payload || payload.length !== header.length) throw new Error("Invalid payload length.");
+    if (!payload || payload.length !== header.length) throw new Error(`Invalid payload length (type ${header.type}, expected ${header.length}, got ${payload?.length ?? "none"}).`);
     if ([2, 3, 4, 7].includes(header.type)) {
       this.onEvents(parseEventTable(header.type, payload));
       return;
     }
-    if (header.type !== 0 || !this.pending) throw new Error("Unexpected Miniserver response.");
+    // Type 1 is a file response, as used for data/LoxAPP3.json.
+    if (![0, 1].includes(header.type) || !this.pending) throw new Error(`Unexpected Miniserver response (type ${header.type}).`);
     const pending = this.pending;
     this.pending = undefined;
     clearTimeout(pending.timer);
