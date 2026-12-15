@@ -34,7 +34,7 @@
     "vitest": "^5.1.2"
   },
   "dependencies": {
-    "@ive/houseviewer": "file:vendor/ive-houseviewer-0.1.0.tgz",
+    "@ive/houseviewer": "file:vendor/ive-houseviewer-0.1.0-hv.58fb02d9ec2ce5f06fa8b794bf090bc338079cfa.tgz",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "zod": "^4.1.0"
