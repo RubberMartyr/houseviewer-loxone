@@ -8,7 +8,7 @@ if ! "$PLUGIN_BIN/install-runtime.sh" "$PDIR"; then
     exit 2
 fi
 if ! "$PLUGIN_BIN/start.sh" "$PDIR"; then
-    echo "<ERROR> Could not restart the HouseViewer Loxone simulator."
+    echo "<ERROR> Could not restart the HouseViewer Loxone bridge."
     exit 2
 fi
 exit 0

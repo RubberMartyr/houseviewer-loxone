@@ -252,6 +252,68 @@ describe("gateway integration entry points", () => {
     expect((await updatedHouse.json() as { architecturalHouse: unknown }).architecturalHouse).toEqual(replacement);
   });
 
+  it("accepts a footprint-only model and preserves missing room decisions for review", async () => {
+    const snapshotResponse = await fetch(`${baseUrl}/api/projects/${projectId}/snapshot`, { headers: ownerHeaders });
+    const initial = await snapshotResponse.json() as { version: number };
+    const decision = {
+      loxoneRoomId: "00000001-0000-0000-0000-000000000001",
+      kind: "link",
+      houseRoomIds: ["room-kitchen"],
+      origin: "user",
+      updatedAt: new Date().toISOString(),
+    };
+    const decisionResponse = await fetch(`${baseUrl}/api/projects/${projectId}/decisions`, {
+      method: "POST",
+      headers: ownerHeaders,
+      body: JSON.stringify({ expectedVersion: initial.version, decision }),
+    });
+    expect(decisionResponse.status).toBe(200);
+    const saved = await decisionResponse.json() as { version: number };
+    const footprint = {
+      levels: [{
+        id: "ground",
+        elevation: 0,
+        height: 2.8,
+        footprint: { outer: [{ x: 0, z: 0 }, { x: 5, z: 0 }, { x: 0, z: 5 }] },
+      }],
+      rooms: [],
+    };
+    const upload = (house: unknown, version: number) => fetch(`${baseUrl}/api/projects/${projectId}/house`, {
+      method: "POST",
+      headers: ownerHeaders,
+      body: JSON.stringify({ expectedVersion: version, architecturalHouse: house }),
+    });
+    const invalid = await upload({
+      levels: [{ id: "ground", footprint: { outer: [{ x: 0, z: "invalid" }] } }],
+      rooms: [],
+    }, saved.version);
+    expect(invalid.status).toBe(400);
+
+    const response = await upload(footprint, saved.version);
+    expect(response.status).toBe(200);
+    const updated = await response.json() as {
+      version: number;
+      house: { rooms: unknown[] };
+      decisions: Array<{ loxoneRoomId: string }>;
+      matching: { confirmed: unknown[]; review: Array<{ loxoneRoomId: string; reason: string }> };
+    };
+    expect(updated.house.rooms).toEqual([]);
+    expect(updated.decisions).toContainEqual(expect.objectContaining({ loxoneRoomId: decision.loxoneRoomId }));
+    expect(updated.matching.confirmed).toHaveLength(0);
+    expect(updated.matching.review).toContainEqual(expect.objectContaining({
+      loxoneRoomId: decision.loxoneRoomId,
+      reason: expect.stringContaining("previously linked"),
+    }));
+    const persisted = await fetch(`${baseUrl}/api/projects/${projectId}/house`, { headers: ownerHeaders });
+    expect((await persisted.json() as { architecturalHouse: unknown }).architecturalHouse).toEqual(footprint);
+
+    const previousModel = JSON.parse(await readFile(join(tempDir, "architectural-house.json.bak"), "utf8")) as unknown;
+    const restored = await upload(previousModel, updated.version);
+    expect(restored.status).toBe(200);
+    expect((await restored.json() as { matching: { confirmed: Array<{ loxoneRoomId: string }> } }).matching.confirmed)
+      .toContainEqual(expect.objectContaining({ loxoneRoomId: decision.loxoneRoomId }));
+  });
+
   it("restores the changed fixture model when upgrading an older saved state", async () => {
     const oldState = JSON.parse(await readFile(join(tempDir, "gateway-state.json"), "utf8")) as Record<string, unknown>;
     delete oldState.architecturalHouse;

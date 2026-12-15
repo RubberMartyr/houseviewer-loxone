@@ -40,6 +40,9 @@ export type GatewayState = {
   installations: Installation[];
   states: Record<string, { value: boolean | number; updatedAt: string }>;
   commands: DemoCommand[];
+  sourceMode?: "simulator" | "miniserver";
+  rawStructure?: unknown;
+  rawStates?: Record<string, { event: unknown; updatedAt: string }>;
 };
 
 export type GatewayStore = {

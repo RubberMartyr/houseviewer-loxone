@@ -2,11 +2,10 @@
 
 ## Scope and requirements
 
-This is a LoxBerry 4.x package with the HouseViewer renderer and the existing
-simulator demo. It does not connect to a real Loxone Miniserver or make the
-LoxBerry a production bridge.
+This LoxBerry 4.x package includes the HouseViewer renderer and an experimental
+read-only Miniserver Gen 1 bridge. It has not been tested on physical hardware.
 The plugin page and its narrow API proxy live under LoxBerry's authenticated
-`htmlauth` tree. The gateway and simulator bind only to `127.0.0.1`; no new LAN
+`htmlauth` tree. The gateway and bridge bind only to `127.0.0.1`; no new LAN
 ports are opened.
 
 The package supports LoxBerry 4.0.0 or later on 32-bit ARMv7 (`armv7l`),
@@ -36,12 +35,27 @@ building the plugin.
 The result is `dist/houseviewer-loxone-0.1.0.zip`. Upload it in the LoxBerry
 Plugin Management page. Open **HouseViewer Loxone** from the plugin menu to
 view the current house model or upload a validated replacement JSON. The
-previous model is backed up before replacement. **Connect Loxone** currently
-pairs only the simulated bridge. Do not enter Miniserver credentials or treat
-this package as live home control.
+previous model is backed up before replacement. Models with a level footprint
+but no rooms can be viewed; room matching requires a model containing rooms.
+Existing room decisions are retained for review when rooms are missing.
+Configure the Miniserver and a least-privilege visualization account in
+LoxBerry's Miniserver settings. In the plugin, select **Connect Loxone**,
+provide its LoxBerry Miniserver number and its 12-character serial number, and
+select **Connect configured Miniserver**. The serial pins the intended
+device certificate; do not enter a password in the plugin. The plugin obtains
+credentials from the LoxBerry SDK, stores its tokens locally with file mode
+0600, and never sends control commands. Connection errors appear in the plugin.
+If authentication is rejected or the token expires, create a new pairing.
 
-The LoxBerry page proxies only the fixed demo API routes to loopback services;
-it does not forward arbitrary URLs or commands. The simulator starts after
+The bridge retains the complete structure and received state tables permitted
+to the configured account. **Download Miniserver data** exports them locally;
+the export can contain sensitive household information. The Miniserver only
+publishes states exposed in its visualization. Gen 1 does not support TLS:
+authentication is encrypted, but structure and state traffic is not. Use a
+trusted local network and do not expose the Miniserver to the internet.
+
+The LoxBerry page proxies only fixed API routes to loopback services;
+it does not forward arbitrary URLs or commands. The bridge starts after
 installation and at boot. Its JSON persistence remains in the plugin data
 directory across plugin updates.
 
@@ -66,7 +80,7 @@ Release assets needed for URL installation and updates.
 shares the version in the root `package.json`; a release build sets
 `LOXBERRY_PLUGIN_VERSION` to the release tag. The plugin manager stops and
 restarts the local services during updates. Uninstalling the plugin removes
-its data directory, including simulator decisions and the downloaded Node
+its data directory, including decisions, tokens and the downloaded Node
 runtime.
 
 ## Validation boundary
@@ -74,6 +88,6 @@ runtime.
 CI checks the archive layout, bundles the UI and both Node services for Node.js
 22 compatibility, and runs the existing test suite. The ARMv7 runtime mapping
 uses the official Node.js 22.24.0 Linux ARMv7 archive and checksum. The package
-has not yet been installed on physical LoxBerry hardware. Real Gen 1
-authentication, structure-file transport, and live controls remain
-unimplemented; see [the hardware checklist](hardware-verification.md).
+has not yet been installed or validated on physical LoxBerry or Gen 1 hardware.
+Control commands are intentionally disabled; see
+[the hardware checklist](hardware-verification.md).

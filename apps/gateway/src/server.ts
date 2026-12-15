@@ -20,6 +20,7 @@ const DATA_DIR = resolve(process.env.DATA_DIR ?? "data");
 const DATA_FILE = resolve(DATA_DIR, "gateway-state.json");
 const PORT = Number(process.env.GATEWAY_PORT ?? 5180);
 const DEMO_AUTH = process.env.DEMO_AUTH !== "false";
+const LIVE_MODE = process.env.BRIDGE_MODE === "miniserver";
 const EXAMPLE_ORIGINS = new Set(["http://127.0.0.1:5173", "http://localhost:5173"]);
 
 if (process.env.NODE_ENV === "production" && DEMO_AUTH) {
@@ -46,14 +47,27 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+function validPoints(value: unknown): value is Array<{ x: number; z: number }> {
+  return Array.isArray(value) && value.every((point: unknown) =>
+    isRecord(point) &&
+    typeof point.x === "number" && Number.isFinite(point.x) &&
+    typeof point.z === "number" && Number.isFinite(point.z),
+  );
+}
+
 function validateArchitecturalHouse(input: unknown): boolean {
   if (!isRecord(input) || !Array.isArray(input.levels) || !Array.isArray(input.rooms)) return false;
   const levelIds = new Set<string>();
+  let renderableFootprintFound = false;
   for (const value of input.levels) {
     if (!isRecord(value) || typeof value.id !== "string" || !value.id.trim()) return false;
     if (value.elevation !== undefined && (typeof value.elevation !== "number" || !Number.isFinite(value.elevation))) return false;
     if (levelIds.has(value.id)) return false;
     levelIds.add(value.id);
+    if (value.footprint !== undefined) {
+      if (!isRecord(value.footprint) || !validPoints(value.footprint.outer)) return false;
+      if (value.footprint.outer.length >= 3) renderableFootprintFound = true;
+    }
   }
   if (!levelIds.size) return false;
 
@@ -65,17 +79,11 @@ function validateArchitecturalHouse(input: unknown): boolean {
     roomIds.add(value.id);
     if (typeof value.levelId !== "string" || !levelIds.has(value.levelId)) return false;
     if (value.name !== undefined && typeof value.name !== "string") return false;
-    if (!Array.isArray(value.polygon)) continue;
-    if (value.polygon.some((point) =>
-      !isRecord(point) ||
-      typeof point.x !== "number" ||
-      !Number.isFinite(point.x) ||
-      typeof point.z !== "number" ||
-      !Number.isFinite(point.z),
-    )) return false;
+    if (value.polygon === undefined) continue;
+    if (!validPoints(value.polygon)) return false;
     if (value.polygon.length >= 3) renderableRoomFound = true;
   }
-  return input.rooms.length > 0 && renderableRoomFound;
+  return renderableFootprintFound || renderableRoomFound;
 }
 
 function revisionForHouse(input: unknown): string {
@@ -97,8 +105,15 @@ const store = await createStore(DATA_FILE, {
   house: initialHouse.inventory,
   loxone: initialLoxone,
 }, (await houseFromFixture(true)).model);
+if (LIVE_MODE && store.state.sourceMode !== "miniserver") {
+  store.state.loxone = initialLoxone;
+  store.state.states = {};
+  store.state.commands = [];
+  store.state.installations = [];
+  store.state.sourceMode = "miniserver";
+}
 const initialNow = new Date().toISOString();
-for (const control of store.state.loxone.controls) {
+for (const control of LIVE_MODE ? [] : store.state.loxone.controls) {
   if (control.capabilities.includes("switch")) {
     store.state.states[control.id] ??= { value: false, updatedAt: initialNow };
   } else if (control.capabilities.includes("temperature")) {
@@ -243,6 +258,7 @@ function snapshot() {
     decisions: store.state.decisions,
     version: store.state.version,
     bridge: connected ? "connected" : newestSeen ? "stale" : "disconnected",
+    mode: LIVE_MODE ? "miniserver" : "simulator",
     states: store.state.states,
     commands: store.state.commands,
     controlsByRoom: Object.fromEntries(loxone.rooms.map((room) => [
@@ -293,7 +309,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       id: installationId,
       projectId: pairing.projectId,
       tokenHash: credentials.tokenHash,
-      lastSeenAt: new Date().toISOString(),
+      ...(!LIVE_MODE ? { lastSeenAt: new Date().toISOString() } : {}),
     });
     store.state.version += 1;
     await store.save();
@@ -314,6 +330,10 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       json(res, 200, snapshot());
       return;
     }
+    if (resource === "miniserver-data" && req.method === "GET" && LIVE_MODE) {
+      if (!requireDemo(req, res, projectId, "owner")) return;
+      return json(res, 200, { structure: store.state.rawStructure ?? null, states: store.state.rawStates ?? {} });
+    }
     if (resource === "house" && req.method === "GET") {
       if (!requireDemo(req, res, projectId, "read")) return;
       json(res, 200, {
@@ -330,7 +350,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         return;
       }
       if (!validateArchitecturalHouse(input.architecturalHouse)) {
-        return json(res, 400, { error: "The JSON must contain valid levels and at least one renderable room polygon." });
+        return json(res, 400, { error: "The JSON must contain valid levels and at least one level footprint or room polygon with three valid points." });
       }
       const revisionId = revisionForHouse(input.architecturalHouse);
       const nextHouse = adaptArchitecturalHouse(PROJECT_ID, revisionId, input.architecturalHouse);
@@ -340,10 +360,6 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       store.state.architecturalHouse = input.architecturalHouse;
       store.state.currentRevision = "current";
       store.state.house = nextHouse;
-      const validRoomIds = new Set(nextHouse.rooms.filter((room) => room.identityIsDurable).map((room) => room.id));
-      store.state.decisions = store.state.decisions.filter((decision) =>
-        decision.kind !== "link" || decision.houseRoomIds.every((id) => validRoomIds.has(id)),
-      );
       refreshAutomaticMappings();
       store.state.version += 1;
       await store.save();
@@ -431,6 +447,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     }
     if (resource === "commands" && req.method === "POST") {
       if (!requireDemo(req, res, projectId, "operate")) return;
+      if (LIVE_MODE) return json(res, 403, { error: "Miniserver mode is read-only." });
       const input = await body(req) as { requestId?: unknown; controlId?: unknown; desiredState?: unknown; expiresAt?: unknown };
       const controlId = typeof input.controlId === "string" ? input.controlId : "";
       const control = store.state.loxone.controls.find((item) => item.id === controlId);
@@ -498,6 +515,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       return;
     }
     if (path === "/api/bridge/commands" && req.method === "GET") {
+      if (LIVE_MODE) return json(res, 403, { error: "Miniserver mode is read-only." });
       const commands: DemoCommand[] = [];
       for (const command of store.state.commands) {
         if (command.status === "pending" && Date.parse(command.expiresAt) <= Date.now()) command.status = "unknown";
@@ -506,6 +524,41 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       await store.save();
       json(res, 200, { commands });
       return;
+    }
+    if (path === "/api/bridge/raw" && req.method === "POST" && LIVE_MODE) {
+      const input = await body(req) as { structure?: unknown; events?: unknown };
+      if (input.structure !== undefined) {
+        if (!isRecord(input.structure) || !isRecord(input.structure.rooms) || !isRecord(input.structure.controls)) {
+          return json(res, 400, { error: "Invalid Miniserver structure." });
+        }
+        store.state.rawStructure = input.structure;
+        store.state.rawStates = {};
+        store.state.states = {};
+      }
+      if (input.events !== undefined) {
+        if (!Array.isArray(input.events) || input.events.length > 10_000) {
+          return json(res, 400, { error: "Invalid Miniserver events." });
+        }
+        const now = new Date().toISOString();
+        store.state.rawStates ??= {};
+        for (const event of input.events) {
+          if (!isRecord(event) || typeof event.id !== "string" || !event.id || typeof event.type !== "string") {
+            return json(res, 400, { error: "Invalid Miniserver event." });
+          }
+          store.state.rawStates[event.id] = { event, updatedAt: now };
+          if (event.type === "value" && typeof event.value === "number" && Number.isFinite(event.value)) {
+            for (const control of store.state.loxone.controls) {
+              const primary = control.stateIds.active ?? control.stateIds.value;
+              if (primary === event.id) {
+                const value = control.type === "Switch" ? event.value !== 0 : event.value;
+                store.state.states[control.id] = { value, updatedAt: now };
+              }
+            }
+          }
+        }
+      }
+      await store.save();
+      return json(res, 200, { ok: true });
     }
     if (path === "/api/bridge/state" && req.method === "POST") {
       const input = await body(req) as {

@@ -9,11 +9,21 @@ if (!is_string($path) || strlen($path) > 1024 || !in_array($method, ["GET", "POS
     exit;
 }
 
+if ($method !== "GET" && (
+    strtolower(trim(explode(";", $_SERVER["CONTENT_TYPE"] ?? "")[0])) !== "application/json" ||
+    ($_SERVER["HTTP_SEC_FETCH_SITE"] ?? "") === "cross-site"
+)) {
+    http_response_code(403);
+    header("Content-Type: application/json; charset=utf-8");
+    echo json_encode(["error" => "Cross-site or non-JSON requests are not allowed."]);
+    exit;
+}
+
 $gatewayRoute = preg_match(
-    "#\\A/api/(?:pairings|projects/[A-Za-z0-9._~-]+/(?:snapshot|house|decisions(?:/[A-Za-z0-9._~-]+)?|commands|house/revision|installations/revoke)|bridge/(?:inventory|heartbeat|commands|state))\\z#D",
+    "#\\A/api/(?:pairings|projects/[A-Za-z0-9._~-]+/(?:snapshot|miniserver-data|house|decisions(?:/[A-Za-z0-9._~-]+)?|commands|house/revision|installations/revoke)|bridge/(?:inventory|heartbeat|commands|state))\\z#D",
     $path
 ) === 1;
-$bridgeRoute = in_array($path, ["/pair", "/simulate-switch"], true);
+$bridgeRoute = in_array($path, ["/pair", "/simulate-switch", "/health"], true);
 if (!$gatewayRoute && !$bridgeRoute) {
     http_response_code(404);
     header("Content-Type: application/json; charset=utf-8");

@@ -12,9 +12,9 @@ if ! "$PLUGIN_BIN/install-runtime.sh" "$PDIR"; then
     exit 2
 fi
 if ! "$PLUGIN_BIN/start.sh" "$PDIR"; then
-    echo "<ERROR> Could not start the HouseViewer Loxone simulator."
+    echo "<ERROR> Could not start the HouseViewer Loxone bridge."
     exit 2
 fi
 
-echo "<OK> HouseViewer Loxone simulator plugin is installed."
+echo "<OK> HouseViewer Loxone plugin is installed."
 echo "<INFO> Open it from the LoxBerry Plugin Management page."

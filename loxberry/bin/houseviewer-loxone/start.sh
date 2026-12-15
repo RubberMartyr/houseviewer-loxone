@@ -32,6 +32,7 @@ if [ -f "$LOG_DIR/houseviewer-loxone.log" ] && [ "$(wc -c < "$LOG_DIR/houseviewe
 fi
 
 NODE_ENV=development \
+BRIDGE_MODE=miniserver \
 DATA_DIR="$DATA_DIR" \
 DEMO_PROJECT_ID=fixture-house \
 DEMO_AUTH=true \
@@ -45,8 +46,8 @@ chmod 600 "$PID_FILE"
 sleep 1
 if ! kill -0 "$PID" 2>/dev/null; then
     rm -f "$PID_FILE"
-    echo "<ERROR> HouseViewer Loxone simulator failed to start. Check the plugin log."
+    echo "<ERROR> HouseViewer Loxone bridge failed to start. Check the plugin log."
     exit 1
 fi
 
-echo "<OK> HouseViewer Loxone simulator started."
+echo "<OK> HouseViewer Loxone bridge started."

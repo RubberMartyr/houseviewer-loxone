@@ -49,7 +49,7 @@ function capabilitiesFor(type: string | undefined): {
  * review. Nested control containers are traversed without emitting duplicate
  * parent rows. Command identifiers are a fixed allow-list, never source URLs.
  */
-export function structureToInventory(input: unknown): LoxoneInventory {
+export function structureToInventory(input: unknown, includeParents = false): LoxoneInventory {
   const structure = record(input);
   const rooms = Object.entries(record(structure.rooms)).map(([key, value]) => {
     const room = record(value);
@@ -74,7 +74,7 @@ export function structureToInventory(input: unknown): LoxoneInventory {
       const roomId = uuidFrom(control.room) ?? inheritedRoom;
       const children = control.subControls ?? control.children;
       const childEntries = Object.keys(record(children));
-      if (childEntries.length > 0) {
+      if (childEntries.length > 0 && !includeParents) {
         visit(children, roomId);
         continue;
       }
@@ -92,6 +92,7 @@ export function structureToInventory(input: unknown): LoxoneInventory {
         capabilities: capability.capabilities,
         actionIds: capability.actionIds,
       });
+      if (childEntries.length > 0) visit(children, roomId);
     }
   };
   visit(structure.controls);

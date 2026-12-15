@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 const appRoot = dirname(fileURLToPath(import.meta.url));
 const services = [
   { name: "gateway", entry: resolve(appRoot, "apps/gateway/src/server.mjs") },
-  { name: "bridge", entry: resolve(appRoot, "apps/bridge/src/server.mjs") },
+  { name: "bridge", entry: resolve(appRoot, `apps/bridge/src/${process.env.BRIDGE_MODE === "miniserver" ? "live-server" : "server"}.mjs`) },
 ];
 let stopping = false;
 const children = new Set();

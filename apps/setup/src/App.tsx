@@ -31,6 +31,7 @@ type Snapshot = {
   decisions: MappingDecision[];
   version: number;
   bridge: "connected" | "stale" | "disconnected";
+  mode?: "simulator" | "miniserver";
   states: Record<string, { value: boolean | number; updatedAt: string }>;
   commands: Array<{ requestId: string; status: string; controlId: string }>;
   controlsByRoom: Record<string, LoxoneControl[]>;
@@ -74,15 +75,24 @@ export function App({
   const [architecturalHouse, setArchitecturalHouse] = useState<HouseviewerJson>();
   const [uploadingHouse, setUploadingHouse] = useState(false);
   const [houseStatus, setHouseStatus] = useState("");
+  const [miniserverNumber, setMiniserverNumber] = useState("1");
+  const [miniserverSerial, setMiniserverSerial] = useState("");
+  const [bridgeStatus, setBridgeStatus] = useState("");
 
   const refresh = useCallback(async () => {
     const response = await fetch(`${apiBase}/api/projects/${apiProjectId}/snapshot`, { headers: roleHeaders });
     if (!response.ok) throw new Error(`Could not read the project inventory (${response.status}).`);
     const next = await response.json() as Snapshot;
     setSnapshot(next);
+    if (next.mode === "miniserver") {
+      const bridgeResponse = await fetch(`${bridgeBase}/health`);
+      if (!bridgeResponse.ok) throw new Error("Could not read the Miniserver bridge status.");
+      const bridge = await bridgeResponse.json() as { status?: string };
+      setBridgeStatus(bridge.status ?? "Bridge status unavailable.");
+    }
     setSetupState(next.bridge === "connected" ? "connected" : next.bridge === "stale" ? "disconnected" : "waiting");
     setMessage("");
-  }, [apiBase, apiProjectId, roleHeaders]);
+  }, [apiBase, apiProjectId, roleHeaders, bridgeBase]);
 
   const refreshArchitecturalHouse = useCallback(async () => {
     const response = await fetch(`${apiBase}/api/projects/${apiProjectId}/house`, { headers: roleHeaders });
@@ -149,7 +159,7 @@ export function App({
     const response = await fetch(`${bridgeBase}/pair`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ code: pairingCode }),
+      body: JSON.stringify({ code: pairingCode, number: miniserverNumber, serial: miniserverSerial }),
     });
     const data = await response.json() as { error?: string };
     if (!response.ok) {
@@ -158,7 +168,7 @@ export function App({
     }
     setPairingCode("");
     await refresh();
-    setSetupState("connected");
+    if (snapshot?.mode !== "miniserver") setSetupState("connected");
   }
 
   async function saveDecision(
@@ -298,6 +308,18 @@ export function App({
     await refresh();
   }
 
+  async function downloadMiniserverData() {
+    const response = await fetch(`${apiBase}/api/projects/${apiProjectId}/miniserver-data`, { headers: roleHeaders });
+    if (!response.ok) throw new Error("Could not read the Miniserver data.");
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "miniserver-data.json";
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
   function safeRun(action: () => Promise<void>) {
     void action().catch((error: unknown) => setMessage(error instanceof Error ? error.message : "Action failed."));
   }
@@ -327,7 +349,7 @@ export function App({
         <div>
           <p className="eyebrow">HOME INTEGRATION · FIRST SETUP</p>
           <h1>Your rooms, connected.</h1>
-          <p className="subhead">Pair a local bridge. Room names are matched automatically; only meaningful gaps need your input.</p>
+          <p className="subhead">{snapshot.mode === "miniserver" ? "Read rooms and states from the Miniserver configured in LoxBerry." : "Pair a local bridge. Room names are matched automatically; only meaningful gaps need your input."}</p>
         </div>
         <div className="connect-card card">
           <div className="connect-step"><span className={`step-dot ${setupState === "connected" ? "done" : ""}`}>1</span><span>Connect bridge</span><span className="muted">{setupState === "connected" ? "Connected" : "Waiting"}</span></div>
@@ -341,10 +363,19 @@ export function App({
             <div className="pairing">
               <span className="muted">Short-lived pairing code · expires {pairingExpiry ? new Date(pairingExpiry).toLocaleTimeString() : "soon"}</span>
               <strong className="pair-code">{pairingCode}</strong>
-              <button className="primary full" onClick={() => safeRun(pairSimulator)}>Pair simulated bridge</button>
+              {snapshot.mode === "miniserver" && <>
+                <label>Miniserver number in LoxBerry
+                  <input value={miniserverNumber} onChange={(event) => setMiniserverNumber(event.target.value)} inputMode="numeric" />
+                </label>
+                <label>Miniserver serial number (12 hexadecimal characters)
+                  <input value={miniserverSerial} onChange={(event) => setMiniserverSerial(event.target.value)} autoComplete="off" />
+                </label>
+              </>}
+              <button className="primary full" onClick={() => safeRun(pairSimulator)}>{snapshot.mode === "miniserver" ? "Connect configured Miniserver" : "Pair simulated bridge"}</button>
             </div>
           )}
           {setupState === "reading" && <p className="status-note">Reading both inventories…</p>}
+          {snapshot.mode === "miniserver" && <p className="status-note">{bridgeStatus} Gen 1 transmits status data without TLS; use a trusted local network.</p>}
         </div>
       </section>
 
@@ -368,6 +399,9 @@ export function App({
           </label>
         </div>
         {houseStatus && <p className="house-status" role="status">{houseStatus}</p>}
+        {snapshot.house.rooms.length === 0 && (
+          <p className="house-status">This model contains no rooms. Room matching will be available when a model with rooms is uploaded.</p>
+        )}
         <div className="viewer-frame">
           {architecturalHouse
             ? <HouseViewer model={architecturalHouse} />
@@ -526,14 +560,15 @@ export function App({
             const state = snapshot.states[control.id];
             const isSwitch = control.capabilities.includes("switch");
             const command = [...snapshot.commands].reverse().find((item) => item.controlId === control.id);
-            const stateFresh = state && Date.now() - Date.parse(state.updatedAt) < 5000 && snapshot.bridge === "connected";
+            const stateFresh = state && snapshot.bridge === "connected" &&
+              (snapshot.mode === "miniserver" || Date.now() - Date.parse(state.updatedAt) < 5000);
             return (
               <article className="control-card" key={`${control.id}-${selectedRoomId}`}>
                 <div className="control-icon">{isSwitch ? "◉" : "°"}</div>
                 <div className="control-details"><strong>{control.name ?? "Unnamed control"}</strong><small>{control.type ?? "Unknown type"} · {control.roomId ? "Assigned to room" : "Unassigned"}</small></div>
-                <div className={`state-pill ${stateFresh ? "fresh" : "stale"}`}>{state ? (isSwitch ? state.value ? "On" : "Off" : `${state.value} °C`) : "No state"}{!stateFresh && state ? " · stale" : ""}</div>
-                {isSwitch && <button className="secondary compact" disabled={!stateFresh} onClick={() => safeRun(() => operate(control))}>Set {state?.value === true ? "off" : "on"}</button>}
-                {isSwitch && <button className="text-button compact" disabled={snapshot.bridge !== "connected"} onClick={() => safeRun(() => simulateSwitch(control))}>Simulator wall switch</button>}
+                <div className={`state-pill ${stateFresh ? "fresh" : "stale"}`}>{state ? (isSwitch ? state.value ? "On" : "Off" : snapshot.mode === "miniserver" ? String(state.value) : `${state.value} °C`) : "No state"}{!stateFresh && state ? " · stale" : ""}</div>
+                {isSwitch && snapshot.mode !== "miniserver" && <button className="secondary compact" disabled={!stateFresh} onClick={() => safeRun(() => operate(control))}>Set {state?.value === true ? "off" : "on"}</button>}
+                {isSwitch && snapshot.mode !== "miniserver" && <button className="text-button compact" disabled={snapshot.bridge !== "connected"} onClick={() => safeRun(() => simulateSwitch(control))}>Simulator wall switch</button>}
                 {command && <small className="command-status">Last command: {command.status}</small>}
                 {state && <small className="updated">Updated {new Date(state.updatedAt).toLocaleTimeString()}</small>}
               </article>
@@ -543,8 +578,9 @@ export function App({
       </section>
 
       <footer>
-        <span>HouseViewer model · simulated Loxone bridge</span>
+        <span>HouseViewer model · {snapshot.mode === "miniserver" ? "read-only Miniserver bridge" : "simulated Loxone bridge"}</span>
         <div className="footer-actions">
+          {snapshot.mode === "miniserver" && <button className="text-button" onClick={() => safeRun(downloadMiniserverData)}>Download Miniserver data</button>}
           {snapshot.house.revisionId.startsWith("fixture-revision-") && (
             <button className="text-button" onClick={() => safeRun(() => changeRevision(snapshot.house.revisionId.endsWith("2") ? "current" : "changed"))}>
               Load {snapshot.house.revisionId.endsWith("2") ? "original" : "changed"} house revision

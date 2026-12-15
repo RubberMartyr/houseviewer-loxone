@@ -27,15 +27,23 @@ await cp(
   resolve(root, "loxberry/bin/houseviewer-loxone/supervisor.mjs"),
   resolve(output, "bin/houseviewer-loxone/supervisor.mjs"),
 );
+await mkdir(resolve(output, "bin/houseviewer-loxone/apps/bridge/src"), { recursive: true });
+await cp(
+  resolve(root, "apps/bridge/src/loxberry-miniserver.pl"),
+  resolve(output, "bin/houseviewer-loxone/apps/bridge/src/loxberry-miniserver.pl"),
+);
 
 for (const [name, entryPoint] of [
   ["gateway", "apps/gateway/src/server.ts"],
   ["bridge", "apps/bridge/src/server.ts"],
+  ["bridge-live", "apps/bridge/src/live-server.ts"],
 ]) {
   await buildEsbuild({
     absWorkingDir: root,
     entryPoints: [entryPoint],
-    outfile: resolve(output, `bin/houseviewer-loxone/apps/${name}/src/server.mjs`),
+    outfile: resolve(output, name === "bridge-live"
+      ? "bin/houseviewer-loxone/apps/bridge/src/live-server.mjs"
+      : `bin/houseviewer-loxone/apps/${name}/src/server.mjs`),
     bundle: true,
     platform: "node",
     format: "esm",
@@ -101,6 +109,8 @@ for (const requiredFile of [
   "bin/houseviewer-loxone/supervisor.mjs",
   "bin/houseviewer-loxone/apps/gateway/src/server.mjs",
   "bin/houseviewer-loxone/apps/bridge/src/server.mjs",
+  "bin/houseviewer-loxone/apps/bridge/src/live-server.mjs",
+  "bin/houseviewer-loxone/apps/bridge/src/loxberry-miniserver.pl",
   "bin/houseviewer-loxone/fixtures/loxone-structure.json",
 ]) {
   if (!packagedFiles[requiredFile]) throw new Error(`LoxBerry archive is missing ${requiredFile}`);

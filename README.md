@@ -41,13 +41,9 @@ npm run build
 
 ## Real Miniserver and deployment status
 
-`apps/bridge` includes the shared simulator/structure-file inventory adapter.
-The first version does not claim to implement or validate Gen 1 authentication,
-Miniserver WebSocket/live transport, or physical hardware operation. Do not
-enter real credentials in the demo. A real Miniserver cannot be connected to
-with this version; `LOXONE_STRUCTURE_FILE` only parses a local structure file
-and does not authenticate to or communicate with a Miniserver. The necessary
-hardware gate and verification checklist are in
+The LoxBerry package includes an experimental read-only Gen 1 bridge using the
+Miniserver configured in LoxBerry. It has not been verified on physical
+hardware. The separate `dev:demo` remains a simulator. See
 [`docs/hardware-verification.md`](docs/hardware-verification.md).
 The current demo identity is loopback-only; production authentication is
 deliberately rejected until the HouseViewer owner/project/share authorization
@@ -62,5 +58,4 @@ See [`docs/setup.md`](docs/setup.md) for the architecture and exact development
 flow.
 
 To package the viewer harness for LoxBerry 4.x, see
-[`docs/loxberry-plugin.md`](docs/loxberry-plugin.md). The plugin is still
-simulator-only; it does not connect to a real Miniserver.
+[`docs/loxberry-plugin.md`](docs/loxberry-plugin.md).

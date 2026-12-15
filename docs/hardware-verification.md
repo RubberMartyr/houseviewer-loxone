@@ -1,9 +1,8 @@
 # Gen 1 hardware verification checklist
 
-**Status: not performed.** No physical Miniserver Gen 1 was available, and the
-official Loxone API page could not be retrieved in this environment. The
-included protocol fixture is synthetic. Nothing in this repository claims
-Gen 1 hardware or firmware validation.
+**Status: not performed.** No physical Miniserver Gen 1 was available. The
+included protocol fixtures are synthetic and do not establish hardware or
+firmware compatibility.
 
 Before enabling a real bridge:
 
@@ -17,9 +16,8 @@ Before enabling a real bridge:
       room references, unknown controls, state IDs, and unassigned controls.
       Compare parser output with the Miniserver UI and verify no parent/child
       duplicates.
-- [ ] Operate a supported test light with an explicit desired state. Confirm
-      a wall-switch event reaches the open viewer, a command stays pending
-      until matching state arrives, and expired commands are rejected.
+- [ ] Change a physical test switch and confirm its state reaches the viewer.
+      Confirm the plugin does not offer or send control commands.
 - [ ] Disconnect and reconnect the bridge. Verify stale state is shown,
       controls are disabled while stale, reconnect uses backoff and refreshes
       the snapshot, and old commands are never replayed.
@@ -28,6 +26,5 @@ Before enabling a real bridge:
 - [ ] Confirm the bridge initiates outbound-only authenticated connections;
       no inbound home port or public Miniserver address is opened.
 
-The current implementation verifies fixture parsing and simulator behavior
-only. Official documentation details, Gen 1 auth/transport, physical switch
-events, reconnect and credential revocation still require validation.
+Gen 1 authentication, structure and state transport, reconnect and revocation
+still require hardware validation.
