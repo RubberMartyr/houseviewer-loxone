@@ -9,6 +9,20 @@ if (!is_string($path) || strlen($path) > 1024 || !in_array($method, ["GET", "POS
     exit;
 }
 
+if ($method === "GET" && $path === "/log") {
+    $logFile = "/opt/loxberry/log/plugins/houseviewerloxone/houseviewer-loxone.log";
+    header("Content-Type: text/plain; charset=utf-8");
+    header("Cache-Control: no-store");
+    if (!is_readable($logFile)) {
+        http_response_code(404);
+        echo "No log file yet: " . $logFile;
+        exit;
+    }
+    $lines = file($logFile, FILE_IGNORE_NEW_LINES) ?: [];
+    echo implode("\n", array_slice($lines, -300)) . "\n";
+    exit;
+}
+
 if ($method !== "GET" && (
     strtolower(trim(explode(";", $_SERVER["CONTENT_TYPE"] ?? "")[0])) !== "application/json" ||
     ($_SERVER["HTTP_SEC_FETCH_SITE"] ?? "") === "cross-site"
