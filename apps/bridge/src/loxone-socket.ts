@@ -111,6 +111,17 @@ export class LoxoneSocket {
     }
     const header = this.header;
     this.header = undefined;
+    // The Miniserver may send a preliminary header before the exact one; the exact header replaces it.
+    if (bytes && typeof data !== "string" && bytes.length === 8 && bytes[0] === 3 && header.length !== 8) {
+      const length = bytes.readUInt32LE(4);
+      if (bytes[2]! & 1) {
+        this.header = header;
+        return;
+      }
+      if (length > 32_000_000) throw new Error("Miniserver message too large.");
+      this.header = { type: bytes[1]!, length };
+      return;
+    }
     const payload = typeof data === "string" ? Buffer.from(data, "utf8") : bytes;
     if (!payload || payload.length !== header.length) throw new Error(`Invalid payload length (type ${header.type}, expected ${header.length}, got ${payload?.length ?? "none"}).`);
     if ([2, 3, 4, 7].includes(header.type)) {

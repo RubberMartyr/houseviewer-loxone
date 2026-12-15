@@ -53,6 +53,19 @@ describe("Loxone WebSocket framing", () => {
     expect(closed).toHaveBeenCalledOnce();
   });
 
+  it("accepts an exact header that follows a preliminary file header", async () => {
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const socket = new LoxoneSocket("ws://127.0.0.1/ws/rfc6455", () => {}, () => {});
+    await socket.open();
+    const response = socket.request("data/LoxAPP3.json");
+    const body = Buffer.from('{"rooms":{}}');
+    const [preliminary] = frame(1, Buffer.alloc(body.length + 5));
+    const [exact, payload] = frame(1, body);
+    for (const packet of [preliminary, exact, payload]) FakeSocket.latest.message(packet);
+    await expect(response).resolves.toBe('{"rooms":{}}');
+    socket.close();
+  });
+
   it("rejects an outstanding request on malformed framing", async () => {
     vi.stubGlobal("WebSocket", FakeSocket);
     const socket = new LoxoneSocket("ws://127.0.0.1/ws/rfc6455", () => {}, () => {});
