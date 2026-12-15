@@ -9,7 +9,7 @@ source repository public.
 
 | Repository | Commit | What the source establishes |
 | --- | --- | --- |
-| [`RubberMartyr/vite-houseplan`](https://github.com/RubberMartyr/vite-houseplan) | `b95eb0c94b2fa693a676522995fe9eb494d99134` | Owns the architectural model, derivation and React/Three.js viewer implementation bundled by this plugin. |
+| [`RubberMartyr/vite-houseplan`](https://github.com/RubberMartyr/vite-houseplan) | `a2dc1cd53b8054b473d2c08ff079bc624d88432d` | Owns the architectural model, derivation and React/Three.js viewer implementation bundled by this plugin. |
 | [`RubberMartyr/vite-planprocessing`](https://github.com/RubberMartyr/vite-planprocessing) | `9656144e116b17ad7abb8f250d702f7fa8fab94a` | Owns its own project list and persisted PDF/cache data; its current HouseViewer adapter is a missing-package placeholder. |
 
 `vite-houseplan` contains `AGENTS.md`; its instructions describe the
@@ -97,7 +97,7 @@ replacement, and preserve the previous model as
 `architectural-house.json.bak`. This does not establish a production
 saved-project host or authorization contract.
 
-Use the HouseViewer package artifact built from the revision pinned in vite-planprocessing on feat/detailed-plan-regression. Verify the SHA in its package version, copy the tgz into vendor and run npm install ./vendor/ive-houseviewer-0.1.0-hv.b95eb0c94b2fa693a676522995fe9eb494d99134.tgz to refresh the lockfile. Remove the superseded archive when upgrading. No public npm package or public source checkout is required.
+Use the HouseViewer package artifact built from the revision pinned in vite-planprocessing on feat/detailed-plan-regression. Verify the SHA in its package version, copy the tgz into vendor and run npm install ./vendor/ive-houseviewer-0.1.0-hv.a2dc1cd53b8054b473d2c08ff079bc624d88432d.tgz to refresh the lockfile. Remove the superseded archive when upgrading. No public npm package or public source checkout is required.
 
 ## Unverified source details
 
