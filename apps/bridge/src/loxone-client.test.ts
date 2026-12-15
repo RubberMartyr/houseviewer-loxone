@@ -45,6 +45,11 @@ class FakeMiniserver extends EventTarget {
     this.dispatchEvent(new MessageEvent("message", { data: typeof payload === "string" ? payload : Uint8Array.from(bytes).buffer }));
   }
   send(wire: string) {
+    if (wire === "data/LoxAPP3.json") {
+      commands.push(wire);
+      this.frame(0, JSON.stringify({ rooms: { room: { name: "Kitchen" } }, controls: {} }));
+      return;
+    }
     if (wire.startsWith("jdev/sys/keyexchange/")) {
       const encrypted = Buffer.from(wire.slice("jdev/sys/keyexchange/".length), "base64");
       const block = privateDecrypt({ key: keys.privateKey, padding: constants.RSA_NO_PADDING }, encrypted);

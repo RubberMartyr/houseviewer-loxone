@@ -119,7 +119,7 @@ export class LoxoneReadClient {
         this.token = string(object(tokenResponse.value).token);
         await this.onToken(this.token);
       }
-      const rawStructure = await socket.request(encryption.encryptCommand("data/LoxAPP3.json", false));
+      const rawStructure = await socket.request("data/LoxAPP3.json");
       let structure: unknown;
       try {
         structure = JSON.parse(rawStructure) as unknown;
@@ -127,7 +127,11 @@ export class LoxoneReadClient {
         throw new Error("The Miniserver returned invalid LoxAPP3.json.");
       }
       const root = object(structure);
-      if (!root.rooms || !root.controls) throw new Error("The Miniserver returned an incomplete LoxAPP3.json.");
+      if (!root.rooms || !root.controls) {
+        const keys = Object.keys(root).slice(0, 8).join(",");
+        const code = root.LL && typeof root.LL === "object" ? (root.LL as JsonObject).Code ?? (root.LL as JsonObject).code : undefined;
+        throw new Error(`The Miniserver returned an incomplete LoxAPP3.json (keys: ${keys || "none"}${code !== undefined ? `, code: ${String(code)}` : ""}).`);
+      }
       ll(await socket.request(encryption.encryptCommand("jdev/sps/enablebinstatusupdate", false)));
       return structure;
     } catch (error) {
