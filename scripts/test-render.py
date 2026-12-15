@@ -53,12 +53,13 @@ with sync_playwright() as pw:
     browser = pw.chromium.launch(channel="chrome", args=["--enable-unsafe-swiftshader", "--use-angle=swiftshader"])
     page = browser.new_page(viewport={"width": 1250, "height": 900})
     errors = []
-    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on("pageerror", lambda error: errors.append(error.stack or str(error)))
     page.route("**/*", serve)
     page.goto("http://localhost/")
     try:
         page.locator(".viewer-frame canvas").first.wait_for(timeout=20000)
         page.wait_for_timeout(3500)
+        assert not errors, errors
         page.locator(".viewer-frame").screenshot(path="dist/gable.png", timeout=15000)
     finally:
         print("Browser errors", errors)
