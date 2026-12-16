@@ -81,6 +81,7 @@ export function structureToInventory(input: unknown, includeParents = false): Lo
       seen.add(id);
       const type = text(control.type);
       const format = text(record(control.details).format);
+      const actionUuid = uuidFrom(control.uuidAction);
       const capability = capabilitiesFor(type);
       const name = text(control.name);
       controls.push({
@@ -89,6 +90,7 @@ export function structureToInventory(input: unknown, includeParents = false): Lo
         ...(type ? { type } : {}),
         ...(roomId ? { roomId } : {}),
         ...(format ? { format } : {}),
+        ...(actionUuid ? { actionUuid } : {}),
         stateIds: stateIdentifiers(control.states),
         capabilities: capability.capabilities,
         actionIds: capability.actionIds,

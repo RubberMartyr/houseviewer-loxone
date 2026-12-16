@@ -384,7 +384,7 @@ export function App({
   if (screen === "viewer" && architecturalHouse) {
     return (
       <main className="viewer-page">
-        <HouseViewer model={architecturalHouse} viewerNavigation {...(snapshot?.mode === "miniserver" ? { telemetrySource } : {})} />
+        <HouseViewer model={architecturalHouse} viewerNavigation initialViewerScene={{ metric: "temperature" }} {...(snapshot?.mode === "miniserver" ? { telemetrySource } : {})} />
         <nav className="viewer-navigation" aria-label="House navigation">
           <button className="primary" onClick={() => setScreen("connector")}>Connector</button>
           {bridgeStatus && <span role="status">{bridgeStatus}</span>}

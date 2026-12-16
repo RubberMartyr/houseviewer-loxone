@@ -9,6 +9,8 @@ Sources may be selected in Connector when automatic selection is ambiguous.
 | IRoomController, IRoomControllerV2 | tempActual | Measured temperature, °C (°F converted when specified in format) |
 | IRoomController, IRoomControllerV2 | tempTarget | Current target temperature, °C (not comfortTemperature) |
 | IRoomControllerV2 | activeMode | 0 economy, 1 comfort, 2 building protection, 3 manual, 4 off |
+| ClimateController, ClimateControllerUS | controls (text JSON) + IRoomControllerV2 uuidAction | Per-room demand: `1` heating, `-1` cooling, `0` no demand. The room UUID is matched exactly; duplicate or invalid entries are unknown. |
+| IRoomController (legacy) | mode | `0` no active heating/cooling period, `1` currently heating, `2` currently cooling |
 | InfoOnlyAnalog | value | Temperature only when explicitly selected as a sensor |
 | Switch | active | Read-only light or explicitly selected irrigation/fire/water input, 0/1 |
 | Intercom, IntercomV2 | bell | 0 idle, 1 ringing; historic call timestamps are ignored |
@@ -16,10 +18,18 @@ Sources may be selected in Connector when automatic selection is ambiguous.
 | Alarm | level, armed | Positive level means alarm; level 0 and armed 0/1 mean disarmed/armed |
 | SmokeAlarm | level, alarmCause | Positive alarm or cause takes precedence; cause bits 1/2 mean fire/water. Normal requires both zero. |
 
-Unknown or ambiguous sources remain unknown. Controller mode does not prove
-active heating or cooling, and no inferred demand or schedule is reported.
+The viewer's operation indicator reflects a documented room-controller
+heating/cooling request, not proof that a valve, pump, or heat source is
+physically active. Accordingly `active` stays unknown and `demandPct` stays
+unknown: the per-room ClimateController value is an enum, not a percentage.
+No schedule is projected because these states do not identify a confirmed
+weekly daytimer schedule for that room. Unknown or ambiguous sources remain
+unknown.
 The state table is reset when the bridge reconnects; disconnected cached
 readings are not reported as current.
 
-State meanings follow Loxone's [Structure File documentation](https://www.loxone.com/enen/wp-content/uploads/sites/3/2016/10/0803_StructureFile.pdf).
-V2 is available from Miniserver 10.0; individual states depend on firmware and configuration.
+State meanings follow Loxone's [Structure File documentation](https://www.loxone.com/enen/wp-content/uploads/sites/3/2016/10/0803_StructureFile.pdf):
+the IRoomController V2 state table documents `tempActual`, `tempTarget`,
+`activeMode`, and `uuidAction`, and the ClimateController state table defines
+the `controls` demand enum. V2 is available from Miniserver 10.0; individual
+states depend on firmware and configuration.

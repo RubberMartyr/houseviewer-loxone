@@ -24,6 +24,7 @@ export const LoxoneControlSchema = z.object({
   type: z.string().optional(),
   roomId: z.string().optional(),
   format: z.string().optional(),
+  actionUuid: z.string().optional(),
   stateIds: z.record(z.string(), z.string()),
   capabilities: z.array(z.enum(["temperature", "switch"])),
   actionIds: z.object({ on: z.string().optional(), off: z.string().optional() }),

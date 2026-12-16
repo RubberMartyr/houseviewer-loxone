@@ -31,6 +31,31 @@ export function projectTelemetry(state: GatewayState, links: Link[], connected: 
     const value = reading(control, key);
     return value === 0 ? false : value === 1 ? true : undefined;
   };
+  const textValue = (control: LoxoneControl | undefined, key: string): string | undefined => {
+    const uuid = control?.stateIds[key];
+    const event = uuid ? raw[uuid]?.event : undefined;
+    return event && typeof event === "object" && "type" in event && event.type === "text" &&
+      "value" in event && typeof event.value === "string" ? event.value : undefined;
+  };
+  const demandFor = (controller: LoxoneControl | undefined, roomController: LoxoneControl): -1 | 0 | 1 | null | undefined => {
+    if (!roomController.actionUuid) return null;
+    const encoded = textValue(controller, "controls");
+    if (!encoded) return null;
+    try {
+      const entries: unknown = JSON.parse(encoded);
+      if (!Array.isArray(entries)) return null;
+      const match = entries.filter((entry: unknown) =>
+        entry !== null && typeof entry === "object" && "uuid" in entry &&
+        typeof entry.uuid === "string" && entry.uuid.toLowerCase().replaceAll("-", "") === roomController.actionUuid!.toLowerCase().replaceAll("-", ""));
+      if (!match.length) return undefined;
+      if (match.length !== 1 || typeof match[0] !== "object" || match[0] === null || !("demand" in match[0])) return null;
+      const demand = match[0].demand;
+      return demand === -1 || demand === 0 || demand === 1 ? demand : null;
+    } catch {
+      console.warn("Invalid climate-controller controls state received from Miniserver.");
+      return null;
+    }
+  };
   const loc = (control?: LoxoneControl) => control?.roomId
     ? state.loxone.rooms.find((room) => room.id === control.roomId)?.name
     : undefined;
@@ -106,6 +131,15 @@ export function projectTelemetry(state: GatewayState, links: Link[], connected: 
     const target = reading(control, "tempTarget");
     const activeMode = control?.type === "IRoomControllerV2" ? reading(control, "activeMode") : undefined;
     const mode = activeMode === undefined ? undefined : ["Eco", "Comfort", "Gebouwbescherming", "Handmatig", "Uit"][activeMode];
+    const climateControllers = controls.filter((item) => item.type === "ClimateController" || item.type === "ClimateControllerUS");
+    const demandResults = control?.type === "IRoomControllerV2"
+      ? climateControllers.map((controller) => demandFor(controller, control))
+      : [];
+    const demands = demandResults.filter((value): value is -1 | 0 | 1 => value !== undefined && value !== null);
+    const operation = demands.length > 0 && demandResults.every((value) => value !== null) && demands.every((value) => value === demands[0])
+      ? demands[0] === 1 ? "heating" as const : demands[0] === -1 ? "cooling" as const : "idle" as const
+      : control?.type === "IRoomController" && (reading(control, "mode") === 0 || reading(control, "mode") === 1 || reading(control, "mode") === 2)
+        ? (["idle", "heating", "cooling"] as const)[reading(control, "mode")!] : undefined;
     const toC = (value: number | undefined, source?: LoxoneControl) => value === undefined ? null : source?.format?.includes("°F") ? (value - 32) * 5 / 9 : value;
     const lights = controls.filter((item) => item.roomId && loxoneIds.includes(item.roomId) && item.type === "Switch");
     const lightStates = lights.map((item) => boolean(item, "active"));
@@ -113,7 +147,7 @@ export function projectTelemetry(state: GatewayState, links: Link[], connected: 
       roomId: room.id, temperatureC: toC(actual, reading(control, "tempActual") === undefined ? sensor : control), humidityPct: null,
       lights: lights.length && lightStates.every((item) => item !== undefined)
         ? { on: lightStates.filter(Boolean).length, total: lights.length } : null,
-      ...(control ? { heating: { targetC: toC(target, control), demandPct: null, active: null, ...(mode ? { mode } : {}) } } : {}),
+      ...(control ? { heating: { targetC: toC(target, control), demandPct: null, active: null, ...(operation ? { operation } : {}), ...(mode ? { mode } : {}) } } : {}),
     };
   });
   const timestamps = connected
