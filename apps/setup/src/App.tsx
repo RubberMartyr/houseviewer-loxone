@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { HouseViewer, type HouseviewerJson } from "@ive/houseviewer";
+import { HouseViewer, type HouseviewerJson, type RoomSnapshot, type ViewerTelemetrySource } from "@ive/houseviewer";
 import type { HouseInventory, LoxoneControl, MappingDecision } from "@houseviewer/contracts";
+import { visibleLoxoneRoomIds } from "./visible-rooms.js";
 
 const DEMO_PROJECT_ID = "fixture-house";
 const GATEWAY = "";
@@ -18,7 +19,7 @@ type Snapshot = {
   projectId: string;
   house: HouseInventory;
   loxone: {
-    rooms: Array<{ id: string; name?: string; floorLabel?: string }>;
+    rooms: Array<{ id: string; name?: string; floorLabel?: string; description?: string }>;
     controls: LoxoneControl[];
   };
   matching: {
@@ -29,6 +30,7 @@ type Snapshot = {
     unmatchedLoxoneRooms: string[];
   };
   decisions: MappingDecision[];
+  telemetrySources?: Record<string, string>;
   version: number;
   bridge: "connected" | "stale" | "disconnected";
   mode?: "simulator" | "miniserver";
@@ -62,6 +64,18 @@ export function App({
   const apiBase = gatewayUrl.replace(/\/$/u, "");
   const apiProjectId = encodeURIComponent(projectId);
   const bridgeBase = bridgeUrl.replace(/\/$/u, "");
+  const telemetrySource = useMemo<ViewerTelemetrySource>(() => ({
+    kind: "live",
+    providesHeating: true,
+    houseStatusKinds: ["intercom", "irrigation", "alarm", "fireWater"],
+    async read(roomIds, signal) {
+      const response = await fetch(`${apiBase}/api/projects/${apiProjectId}/telemetry`, { headers: roleHeaders, signal });
+      if (!response.ok) throw new Error(`Could not read live telemetry (${response.status}).`);
+      const data = await response.json() as RoomSnapshot;
+      const requested = new Set(roomIds);
+      return { ...data, rooms: data.rooms.filter((room) => requested.has(room.roomId)) };
+    },
+  }), [apiBase, apiProjectId, roleHeaders]);
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [pairingCode, setPairingCode] = useState("");
   const [pairingExpiry, setPairingExpiry] = useState("");
@@ -78,6 +92,10 @@ export function App({
   const [miniserverNumber, setMiniserverNumber] = useState("1");
   const [miniserverSerial, setMiniserverSerial] = useState("");
   const [bridgeStatus, setBridgeStatus] = useState("");
+  const [bridgeConfigured, setBridgeConfigured] = useState(false);
+  const [hideEmptyRooms, setHideEmptyRooms] = useState(true);
+  const [screen, setScreen] = useState<"viewer" | "connector">("viewer");
+  const [serialAvailable, setSerialAvailable] = useState(false);
 
   const refresh = useCallback(async () => {
     const response = await fetch(`${apiBase}/api/projects/${apiProjectId}/snapshot`, { headers: roleHeaders });
@@ -87,8 +105,9 @@ export function App({
     if (next.mode === "miniserver") {
       const bridgeResponse = await fetch(`${bridgeBase}/health`);
       if (!bridgeResponse.ok) throw new Error("Could not read the Miniserver bridge status.");
-      const bridge = await bridgeResponse.json() as { status?: string };
+      const bridge = await bridgeResponse.json() as { status?: string; configured?: boolean };
       setBridgeStatus(bridge.status ?? "Bridge status unavailable.");
+      setBridgeConfigured(bridge.configured === true);
     }
     setSetupState(next.bridge === "connected" ? "connected" : next.bridge === "stale" ? "disconnected" : "waiting");
     setMessage("");
@@ -110,6 +129,27 @@ export function App({
     return () => window.clearInterval(timer);
   }, [refresh, refreshArchitecturalHouse]);
 
+  useEffect(() => {
+    if (!pairingCode || snapshot?.mode !== "miniserver" || !/^[1-9]\d*$/u.test(miniserverNumber)) {
+      setSerialAvailable(false);
+      return;
+    }
+    const controller = new AbortController();
+    void fetch(`${bridgeBase}/configuration/${miniserverNumber}`, { signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Could not read the selected Miniserver configuration.");
+        const result = await response.json() as { serialAvailable: boolean };
+        setSerialAvailable(result.serialAvailable);
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          setSerialAvailable(false);
+          setMessage(error instanceof Error ? error.message : "Could not read the Miniserver configuration.");
+        }
+      });
+    return () => controller.abort();
+  }, [bridgeBase, miniserverNumber, pairingCode, snapshot?.mode]);
+
   const houseById = useMemo(
     () => new Map(snapshot?.house.rooms.map((room) => [room.id, room]) ?? []),
     [snapshot],
@@ -118,9 +158,14 @@ export function App({
     () => new Map(snapshot?.loxone.rooms.map((room) => [room.id, room]) ?? []),
     [snapshot],
   );
+  const visibleRoomIds = useMemo(
+    () => visibleLoxoneRoomIds(snapshot?.loxone.rooms ?? [], snapshot?.controlsByRoom ?? {}, hideEmptyRooms),
+    [snapshot, hideEmptyRooms],
+  );
   const links = useMemo(
-    () => [...(snapshot?.matching.confirmed ?? []), ...(snapshot?.matching.automatic ?? [])],
-    [snapshot],
+    () => [...(snapshot?.matching.confirmed ?? []), ...(snapshot?.matching.automatic ?? [])]
+      .filter((link) => visibleRoomIds.has(link.loxoneRoomId)),
+    [snapshot, visibleRoomIds],
   );
   const linkedRooms = useMemo(() => {
     const rooms = new Map<string, Array<{ loxoneRoomId: string; confidence: string }>>();
@@ -159,7 +204,7 @@ export function App({
     const response = await fetch(`${bridgeBase}/pair`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ code: pairingCode, number: miniserverNumber, serial: miniserverSerial }),
+      body: JSON.stringify({ code: pairingCode, number: miniserverNumber, serial: serialAvailable ? "" : miniserverSerial }),
     });
     const data = await response.json() as { error?: string };
     if (!response.ok) {
@@ -320,8 +365,32 @@ export function App({
     URL.revokeObjectURL(url);
   }
 
+  async function saveTelemetrySource(key: string, value: string) {
+    if (!snapshot) return;
+    const response = await fetch(`${apiBase}/api/projects/${apiProjectId}/telemetry-sources`, {
+      method: "POST",
+      headers: roleHeaders,
+      body: JSON.stringify({ expectedVersion: snapshot.version, sources: { ...snapshot.telemetrySources, [key]: value } }),
+    });
+    const data = await response.json() as Snapshot & { error?: string };
+    if (!response.ok) throw new Error(data.error ?? "Could not save telemetry source.");
+    setSnapshot(data);
+  }
+
   function safeRun(action: () => Promise<void>) {
     void action().catch((error: unknown) => setMessage(error instanceof Error ? error.message : "Action failed."));
+  }
+
+  if (screen === "viewer" && architecturalHouse) {
+    return (
+      <main className="viewer-page">
+        <HouseViewer model={architecturalHouse} viewerNavigation {...(snapshot?.mode === "miniserver" ? { telemetrySource } : {})} />
+        <nav className="viewer-navigation" aria-label="House navigation">
+          <button className="primary" onClick={() => setScreen("connector")}>Connector</button>
+          {bridgeStatus && <span role="status">{bridgeStatus}</span>}
+        </nav>
+      </main>
+    );
   }
 
   if (!snapshot) {
@@ -335,13 +404,17 @@ export function App({
 
   const selectedLinks = linkedRooms.get(selectedRoomId) ?? [];
   const selectedControls = selectedLinks.flatMap(({ loxoneRoomId }) => snapshot.controlsByRoom[loxoneRoomId] ?? []);
-  const questionCount = snapshot.matching.review.length;
+  const visibleReviews = snapshot.matching.review.filter((item) => visibleRoomIds.has(item.loxoneRoomId));
+  const automaticLinks = snapshot.matching.automatic.filter((link) => visibleRoomIds.has(link.loxoneRoomId));
+  const confirmedLinks = snapshot.matching.confirmed.filter((link) => visibleRoomIds.has(link.loxoneRoomId));
+  const questionCount = visibleReviews.length;
 
   return (
     <main className="shell">
       <header className="brand">
         <span className="brand-mark">H</span>
         <span>HouseViewer <i>×</i> Loxone</span>
+        {architecturalHouse && <button className="secondary" onClick={() => setScreen("viewer")}>Back to Viewer</button>}
         <span className={`connection ${snapshot.bridge}`}>{snapshot.bridge === "connected" ? "Bridge connected" : snapshot.bridge === "stale" ? "Connection stale" : "Bridge disconnected"}</span>
       </header>
 
@@ -352,12 +425,12 @@ export function App({
           <p className="subhead">{snapshot.mode === "miniserver" ? "Read rooms and states from the Miniserver configured in LoxBerry." : "Pair a local bridge. Room names are matched automatically; only meaningful gaps need your input."}</p>
         </div>
         <div className="connect-card card">
-          <div className="connect-step"><span className={`step-dot ${setupState === "connected" ? "done" : ""}`}>1</span><span>Connect bridge</span><span className="muted">{setupState === "connected" ? "Connected" : "Waiting"}</span></div>
+          <div className="connect-step"><span className={`step-dot ${setupState === "connected" ? "done" : ""}`}>1</span><span>Connect bridge</span><span className="muted">{setupState === "connected" ? "Connected" : bridgeConfigured && bridgeStatus.startsWith("Reconnecting") ? "Reconnecting" : "Waiting"}</span></div>
           <div className="connect-step"><span className={`step-dot ${snapshot.loxone.rooms.length ? "done" : ""}`}>2</span><span>Read inventories</span><span className="muted">{snapshot.loxone.rooms.length ? "Ready" : "Not paired"}</span></div>
           <div className="connect-step"><span className={`step-dot ${questionCount === 0 ? "done" : ""}`}>3</span><span>Review matches</span><span className="muted">{questionCount ? `${questionCount} questions` : "Ready"}</span></div>
           {!pairingCode ? (
             <button className="primary full" onClick={() => safeRun(connect)} disabled={setupState === "reading"}>
-              {snapshot.bridge === "connected" ? "Create new pairing code" : "Connect Loxone"}
+              {bridgeConfigured ? "Re-pair Miniserver" : snapshot.bridge === "connected" ? "Create new pairing code" : "Connect Loxone"}
             </button>
           ) : (
             <div className="pairing">
@@ -367,9 +440,11 @@ export function App({
                 <label>Miniserver number in LoxBerry
                   <input value={miniserverNumber} onChange={(event) => setMiniserverNumber(event.target.value)} inputMode="numeric" />
                 </label>
-                <label>Miniserver serial number (12 hexadecimal characters)
-                  <input value={miniserverSerial} onChange={(event) => setMiniserverSerial(event.target.value)} autoComplete="off" />
-                </label>
+                {serialAvailable ? <p className="status-note">The Miniserver serial is provided by LoxBerry and verifies the device identity.</p> :
+                  <label>Miniserver serial number (12 hexadecimal characters)
+                    <input value={miniserverSerial} onChange={(event) => setMiniserverSerial(event.target.value)} autoComplete="off" />
+                    <span className="status-note">Used to verify the device identity and saved for future connections.</span>
+                  </label>}
               </>}
               <button className="primary full" onClick={() => safeRun(pairSimulator)}>{snapshot.mode === "miniserver" ? "Connect configured Miniserver" : "Pair simulated bridge"}</button>
             </div>
@@ -402,11 +477,7 @@ export function App({
         {snapshot.house.rooms.length === 0 && (
           <p className="house-status">This model contains no rooms. Room matching will be available when a model with rooms is uploaded.</p>
         )}
-        <div className="viewer-frame">
-          {architecturalHouse
-            ? <HouseViewer model={architecturalHouse} />
-            : <p className="muted empty">Loading the saved ArchitecturalHouse model…</p>}
-        </div>
+        {architecturalHouse && <button className="secondary" onClick={() => setScreen("viewer")}>Back to Viewer</button>}
       </section>
 
       <section className="summary-grid">
@@ -423,20 +494,25 @@ export function App({
           </div>
         </article>
         <article className="card inventory-card">
-          <div className="section-title"><div><p className="eyebrow">LOXONE MINISERVER</p><h2>Rooms & controls</h2></div><span className="count">{snapshot.loxone.rooms.length}</span></div>
+          <div className="section-title"><div><p className="eyebrow">LOXONE MINISERVER</p><h2>Rooms & controls</h2></div><span className="count">{visibleRoomIds.size}</span></div>
           <p className="muted small">Controls follow the room assignment in Loxone.</p>
+          <label className="room-filter">
+            <input type="checkbox" checked={hideEmptyRooms} onChange={(event) => setHideEmptyRooms(event.target.checked)} />
+            Hide Loxone rooms without controls
+          </label>
           <div className="room-list">
-            {snapshot.loxone.rooms.map((room) => {
+            {snapshot.loxone.rooms.filter((room) => visibleRoomIds.has(room.id)).map((room) => {
               const controls = snapshot.controlsByRoom[room.id] ?? [];
               const link = links.find((item) => item.loxoneRoomId === room.id);
               return (
                 <div key={room.id} className="loxone-row">
-                  <span><strong>{room.name ?? "Unnamed Loxone room"}</strong><small>{controls.length} assigned control{controls.length === 1 ? "" : "s"} · {link ? link.confidence : "Needs review"}</small></span>
+                  <span><strong>{room.name ?? "Unnamed Loxone room"}</strong><small>{room.description ? `${room.description} · ` : ""}{controls.length} assigned control{controls.length === 1 ? "" : "s"} · {link ? link.confidence : "Needs review"}</small></span>
                   <span className="control-preview">{controls.slice(0, 2).map((control) => control.name ?? "Unnamed").join(", ")}</span>
                 </div>
               );
             })}
             {snapshot.loxone.rooms.length === 0 && <p className="muted empty">Pair the bridge to read its rooms and controls.</p>}
+            {snapshot.loxone.rooms.length > 0 && visibleRoomIds.size === 0 && <p className="muted empty">No rooms with assigned controls. Clear the filter to show all rooms.</p>}
             {unassignedControls.length > 0 && (
               <details className="unassigned">
                 <summary>Unassigned controls ({unassignedControls.length})</summary>
@@ -450,8 +526,8 @@ export function App({
       <section className="matches card">
         <div className="section-title"><div><p className="eyebrow">RECONCILIATION</p><h2>Review room matches</h2></div><span className="count">{questionCount} to review</span></div>
         <div className="automatic">
-          <div className="automatic-heading"><span className="check-icon">✓</span><strong>{snapshot.matching.automatic.length} confident automatic matches</strong></div>
-          {snapshot.matching.automatic.map((link) => (
+          <div className="automatic-heading"><span className="check-icon">✓</span><strong>{automaticLinks.length} confident automatic matches</strong></div>
+          {automaticLinks.map((link) => (
             <div className="match-row" key={link.loxoneRoomId}>
               <span>{loxoneById.get(link.loxoneRoomId)?.name}</span><b>→</b>
               <span>{link.houseRoomIds.map((id) => houseById.get(id)?.label ?? "Unnamed room").join(" + ")}</span>
@@ -486,7 +562,7 @@ export function App({
               )}
             </div>
           ))}
-          {snapshot.matching.confirmed.map((link) => (
+          {confirmedLinks.map((link) => (
             <div className="match-row confirmed" key={link.loxoneRoomId}>
               <span>{loxoneById.get(link.loxoneRoomId)?.name}</span><b>→</b>
               <span>{link.houseRoomIds.map((id) => houseById.get(id)?.label ?? "Unnamed room").join(" + ")}</span>
@@ -494,11 +570,11 @@ export function App({
               <button className="text-button" onClick={() => safeRun(() => undo(link.loxoneRoomId))}>Undo</button>
             </div>
           ))}
-          {!snapshot.matching.automatic.length && !snapshot.matching.confirmed.length && <p className="muted small">No room links yet.</p>}
+          {!automaticLinks.length && !confirmedLinks.length && <p className="muted small">No visible room links.</p>}
         </div>
 
         <div className="questions">
-          {snapshot.matching.review.map((item) => {
+          {visibleReviews.map((item) => {
             const room = loxoneById.get(item.loxoneRoomId);
             const controls = snapshot.controlsByRoom[item.loxoneRoomId] ?? [];
             const selected = drafts[item.loxoneRoomId] ?? [];
@@ -546,9 +622,38 @@ export function App({
               </article>
             );
           })}
-          {questionCount === 0 && <div className="complete"><span>✓</span><strong>All room questions are resolved.</strong><p>Unmatched rooms can remain unlinked.</p></div>}
+          {questionCount === 0 && <div className="complete"><span>✓</span><strong>No visible room questions.</strong>{hideEmptyRooms && <p>Clear the room filter to see hidden rooms.</p>}</div>}
         </div>
       </section>
+
+      {snapshot.mode === "miniserver" && <section className="card controls">
+        <div className="section-title"><div><p className="eyebrow">LIVE DATA</p><h2>Telemetry sources</h2></div></div>
+        <p className="muted small">Automatic selection uses a single matching controller. Choose explicitly when there are multiple sources. Switch inputs selected as fire or water must be active when the alarm is active.</p>
+        {[
+          { key: "intercom", label: "Intercom", types: ["Intercom", "IntercomV2"] },
+          { key: "irrigation", label: "Irrigation", types: ["Irrigation", "Switch"] },
+          { key: "alarm", label: "Burglar alarm", types: ["Alarm"] },
+          { key: "fireWater", label: "Fire/water alarm", types: ["SmokeAlarm"] },
+          { key: "fire", label: "Fire alarm input", types: ["Switch"] },
+          { key: "water", label: "Water alarm input", types: ["Switch"] },
+          ...snapshot.house.rooms.flatMap((room) => [
+            { key: `climate:${room.id}`, label: `${room.label ?? room.id} · room controller`, types: ["IRoomController", "IRoomControllerV2"] },
+            { key: `temperature:${room.id}`, label: `${room.label ?? room.id} · temperature sensor`, types: ["InfoOnlyAnalog"] },
+          ]),
+        ].map((item) => {
+          const options = snapshot.loxone.controls.filter((control) => item.types.includes(control.type ?? ""));
+          if (!options.length) return null;
+          return <label className="telemetry-choice" key={item.key}>{item.label}
+            <select value={snapshot.telemetrySources?.[item.key] ?? ""} onChange={(event) => {
+              const value = event.target.value;
+              safeRun(() => saveTelemetrySource(item.key, value));
+            }}>
+              <option value="">Automatic / unknown</option>
+              {options.map((control) => <option key={control.id} value={control.id}>{control.name ?? control.id} · {loxoneById.get(control.roomId ?? "")?.name ?? "Unassigned"} · {control.id}</option>)}
+            </select>
+          </label>;
+        })}
+      </section>}
 
       <section className="controls card">
         <div className="section-title"><div><p className="eyebrow">ROOM CONTROLS</p><h2>{selectedRoomId ? houseById.get(selectedRoomId)?.label ?? "Unnamed room" : "Select a linked room"}</h2></div>{selectedRoomId && <span className="count">{selectedControls.length} controls</span>}</div>

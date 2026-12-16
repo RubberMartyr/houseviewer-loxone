@@ -4,6 +4,20 @@ import { resolve } from "node:path";
 import { structureToInventory } from "./loxone.js";
 
 describe("Loxone structure inventory adapter", () => {
+  it("preserves room descriptions from the Miniserver", () => {
+    const inventory = structureToInventory({
+      rooms: {
+        first: { name: "WC", desc: "Boven" },
+        second: { name: "Hal", description: "Gelijkvloers" },
+      },
+      controls: {},
+    });
+    expect(inventory.rooms).toEqual([
+      { id: "first", name: "WC", description: "Boven" },
+      { id: "second", name: "Hal", description: "Gelijkvloers" },
+    ]);
+  });
+
   it("flattens nested controls without duplicating parents and keeps unassigned unknown controls", () => {
     const fixture = JSON.parse(readFileSync(resolve(process.cwd(), "fixtures/loxone-structure.json"), "utf8")) as unknown;
     const inventory = structureToInventory(fixture);

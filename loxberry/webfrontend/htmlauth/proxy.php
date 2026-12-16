@@ -34,10 +34,11 @@ if ($method !== "GET" && (
 }
 
 $gatewayRoute = preg_match(
-    "#\\A/api/(?:pairings|projects/[A-Za-z0-9._~-]+/(?:snapshot|miniserver-data|house|decisions(?:/[A-Za-z0-9._~-]+)?|commands|house/revision|installations/revoke)|bridge/(?:inventory|heartbeat|commands|state))\\z#D",
+    "#\\A/api/(?:pairings|projects/[A-Za-z0-9._~-]+/(?:snapshot|telemetry|telemetry-sources|miniserver-data|house|decisions(?:/[A-Za-z0-9._~-]+)?|commands|house/revision|installations/revoke)|bridge/(?:inventory|heartbeat|commands|state))\\z#D",
     $path
 ) === 1;
-$bridgeRoute = in_array($path, ["/pair", "/simulate-switch", "/health"], true);
+$bridgeRoute = in_array($path, ["/pair", "/simulate-switch", "/health"], true)
+    || ($method === "GET" && preg_match("#\\A/configuration/[1-9][0-9]*\\z#D", $path) === 1);
 if (!$gatewayRoute && !$bridgeRoute) {
     http_response_code(404);
     header("Content-Type: application/json; charset=utf-8");

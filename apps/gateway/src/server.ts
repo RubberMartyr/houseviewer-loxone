@@ -13,6 +13,7 @@ import {
 import { adaptArchitecturalHouse } from "@houseviewer/contracts/houseviewer";
 import { matchRooms } from "@houseviewer/matching";
 import { createStore, hashBridgeToken, newBridgeCredentials, type DemoCommand } from "./store.js";
+import { projectTelemetry } from "./telemetry.js";
 
 const ROOT = resolve(fileURLToPath(new URL("../../../", import.meta.url)));
 const PROJECT_ID = process.env.DEMO_PROJECT_ID ?? "fixture-house";
@@ -105,11 +106,38 @@ const store = await createStore(DATA_FILE, {
   house: initialHouse.inventory,
   loxone: initialLoxone,
 }, (await houseFromFixture(true)).model);
+let liveSynchronized = false;
+let stateIndex = indexStates(store.state.loxone);
+function indexStates(inventory: LoxoneInventory): Map<string, Array<{ control: LoxoneInventory["controls"][number]; meaning: string }>> {
+  const index = new Map<string, Array<{ control: LoxoneInventory["controls"][number]; meaning: string }>>();
+  for (const control of inventory.controls) {
+    for (const [meaning, uuid] of Object.entries(control.stateIds)) {
+      const entries = index.get(uuid) ?? [];
+      entries.push({ control, meaning });
+      index.set(uuid, entries);
+    }
+  }
+  return index;
+}
 if (LIVE_MODE && store.state.sourceMode !== "miniserver") {
-  store.state.loxone = initialLoxone;
-  store.state.states = {};
-  store.state.commands = [];
-  store.state.installations = [];
+  let savedBridgeToken: string | undefined;
+  try {
+    const savedBridge: unknown = JSON.parse(await readFile(resolve(DATA_DIR, "miniserver-bridge.json"), "utf8"));
+    if (isRecord(savedBridge) && typeof savedBridge.token === "string" && savedBridge.projectId === PROJECT_ID) {
+      savedBridgeToken = savedBridge.token;
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  const savedPairing = savedBridgeToken && store.state.installations.some((installation) =>
+    !installation.revokedAt && installation.projectId === PROJECT_ID && installation.tokenHash === hashBridgeToken(savedBridgeToken),
+  );
+  if (!savedPairing) {
+    store.state.loxone = initialLoxone;
+    store.state.states = {};
+    store.state.commands = [];
+    store.state.installations = [];
+  }
   store.state.sourceMode = "miniserver";
 }
 const initialNow = new Date().toISOString();
@@ -256,6 +284,7 @@ function snapshot() {
     loxone,
     matching,
     decisions: store.state.decisions,
+    telemetrySources: store.state.telemetrySources ?? {},
     version: store.state.version,
     bridge: connected ? "connected" : newestSeen ? "stale" : "disconnected",
     mode: LIVE_MODE ? "miniserver" : "simulator",
@@ -333,6 +362,41 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     if (resource === "miniserver-data" && req.method === "GET" && LIVE_MODE) {
       if (!requireDemo(req, res, projectId, "owner")) return;
       return json(res, 200, { structure: store.state.rawStructure ?? null, states: store.state.rawStates ?? {} });
+    }
+    if (resource === "telemetry" && req.method === "GET") {
+      if (!requireDemo(req, res, projectId, "read")) return;
+      const current = snapshot();
+      const data = projectTelemetry(store.state, [...current.matching.confirmed, ...current.matching.automatic],
+        LIVE_MODE && liveSynchronized && current.bridge === "connected");
+      return json(res, 200, data);
+    }
+    if (resource === "telemetry-sources" && req.method === "POST") {
+      if (!requireDemo(req, res, projectId, "owner")) return;
+      const input = await body(req);
+      if (!isRecord(input) || input.expectedVersion !== store.state.version || !isRecord(input.sources)) {
+        return json(res, 409, { error: "Inventory changed or source selection is invalid." });
+      }
+      const sources: Record<string, string> = {};
+      for (const [key, value] of Object.entries(input.sources)) {
+        const validKey = ["intercom", "irrigation", "alarm", "fireWater", "fire", "water"].includes(key) ||
+          store.state.house.rooms.some((room) => `climate:${room.id}` === key || `temperature:${room.id}` === key);
+        const allowedTypes = key.startsWith("climate:") ? ["IRoomController", "IRoomControllerV2"]
+          : key.startsWith("temperature:") ? ["InfoOnlyAnalog"]
+          : key === "intercom" ? ["Intercom", "IntercomV2"]
+          : key === "irrigation" ? ["Irrigation", "Switch"]
+          : key === "alarm" ? ["Alarm"]
+          : key === "fireWater" ? ["SmokeAlarm"]
+          : ["Switch"];
+        if (!validKey || typeof value !== "string" || (value && !store.state.loxone.controls.some((control) =>
+          control.id === value && allowedTypes.includes(control.type ?? "")))) {
+          return json(res, 400, { error: "Invalid telemetry source selection." });
+        }
+        if (value) sources[key] = value;
+      }
+      store.state.telemetrySources = sources;
+      store.state.version += 1;
+      await store.save();
+      return json(res, 200, snapshot());
     }
     if (resource === "house" && req.method === "GET") {
       if (!requireDemo(req, res, projectId, "read")) return;
@@ -497,8 +561,18 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   const installation = activeInstallationForToken(bridgeToken);
   if (path.startsWith("/api/bridge/") && path !== "/api/bridge/pair") {
     if (!installation) return json(res, 401, { error: "Bridge is not paired or has been revoked." });
+    const lastSeen = Date.parse(installation.lastSeenAt ?? "");
+    if (LIVE_MODE && (!Number.isFinite(lastSeen) || Date.now() - lastSeen >= 5_000)) {
+      liveSynchronized = false;
+    }
+    if (LIVE_MODE && path === "/api/bridge/inventory" && req.method === "POST") {
+      liveSynchronized = false;
+    }
     installation.lastSeenAt = new Date().toISOString();
     if (path === "/api/bridge/heartbeat" && req.method === "POST") {
+      if (LIVE_MODE && !liveSynchronized) {
+        return json(res, 409, { error: "Miniserver session must reconnect and synchronize." });
+      }
       await store.save();
       json(res, 200, { ok: true });
       return;
@@ -508,6 +582,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       const valid = LoxoneInventorySchema.safeParse(input.inventory);
       if (!valid.success) return json(res, 400, { error: "Invalid Loxone inventory payload." });
       store.state.loxone = valid.data as LoxoneInventory;
+      stateIndex = indexStates(store.state.loxone);
       refreshAutomaticMappings();
       store.state.version += 1;
       await store.save();
@@ -527,6 +602,9 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     }
     if (path === "/api/bridge/raw" && req.method === "POST" && LIVE_MODE) {
       const input = await body(req) as { structure?: unknown; events?: unknown };
+      if (input.structure === undefined && !liveSynchronized) {
+        return json(res, 409, { error: "Miniserver session must reconnect and synchronize." });
+      }
       if (input.structure !== undefined) {
         if (!isRecord(input.structure) || !isRecord(input.structure.rooms) || !isRecord(input.structure.controls)) {
           return json(res, 400, { error: "Invalid Miniserver structure." });
@@ -534,6 +612,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         store.state.rawStructure = input.structure;
         store.state.rawStates = {};
         store.state.states = {};
+        liveSynchronized = true;
       }
       if (input.events !== undefined) {
         if (!Array.isArray(input.events) || input.events.length > 10_000) {
@@ -547,9 +626,9 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
           }
           store.state.rawStates[event.id] = { event, updatedAt: now };
           if (event.type === "value" && typeof event.value === "number" && Number.isFinite(event.value)) {
-            for (const control of store.state.loxone.controls) {
-              const primary = control.stateIds.active ?? control.stateIds.value;
-              if (primary === event.id) {
+            for (const { control, meaning } of stateIndex.get(event.id) ?? []) {
+              const primary = control.stateIds.active ? "active" : "value";
+              if (meaning === primary) {
                 const value = control.type === "Switch" ? event.value !== 0 : event.value;
                 store.state.states[control.id] = { value, updatedAt: now };
               }

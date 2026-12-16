@@ -14,6 +14,7 @@ const MiniserverSchema = z.object({
   preferHttps: z.boolean(),
   username: z.string().min(1),
   password: z.string().min(1),
+  serial: z.string().regex(/^[0-9A-F]{12}$/u).optional(),
 });
 
 export type LoxberryMiniserver = z.infer<typeof MiniserverSchema>;

@@ -1,0 +1,123 @@
+import type { LoxoneControl } from "@houseviewer/contracts";
+import type { HouseStatuses, RoomSnapshot } from "@ive/houseviewer";
+import type { GatewayState } from "./store.js";
+
+type Link = { loxoneRoomId: string; houseRoomIds: string[] };
+type StatusKind = "intercom" | "irrigation" | "alarm" | "fireWater";
+const types: Record<StatusKind, string[]> = {
+  intercom: ["Intercom", "IntercomV2"],
+  irrigation: ["Irrigation"],
+  alarm: ["Alarm"],
+  fireWater: ["SmokeAlarm"],
+};
+
+function choose(controls: LoxoneControl[], selected?: string): LoxoneControl | undefined {
+  if (selected) return controls.find((control) => control.id === selected);
+  return controls.length === 1 ? controls[0] : undefined;
+}
+
+export function projectTelemetry(state: GatewayState, links: Link[], connected: boolean): RoomSnapshot {
+  const raw = connected ? state.rawStates ?? {} : {};
+  const controls = state.loxone.controls;
+  const selection = state.telemetrySources ?? {};
+  const reading = (control: LoxoneControl | undefined, key: string): number | undefined => {
+    const uuid = control?.stateIds[key];
+    const event = uuid ? raw[uuid]?.event : undefined;
+    if (!event || typeof event !== "object" || !("type" in event) || event.type !== "value" ||
+      !("value" in event) || typeof event.value !== "number" || !Number.isFinite(event.value)) return undefined;
+    return event.value;
+  };
+  const boolean = (control: LoxoneControl | undefined, key: string): boolean | undefined => {
+    const value = reading(control, key);
+    return value === 0 ? false : value === 1 ? true : undefined;
+  };
+  const loc = (control?: LoxoneControl) => control?.roomId
+    ? state.loxone.rooms.find((room) => room.id === control.roomId)?.name
+    : undefined;
+  const statuses: HouseStatuses = {};
+  for (const kind of Object.keys(types) as StatusKind[]) {
+    const selected = selection[kind];
+    const eligible = controls.filter((control) => types[kind].includes(control.type ?? "") ||
+      (selected === control.id && kind === "irrigation" && control.type === "Switch"));
+    const control = choose(eligible, selected);
+    const location = loc(control);
+    if (kind === "intercom") {
+      const bell = boolean(control, "bell");
+      statuses.intercom = { state: bell === undefined ? null : bell ? "ringing" : "idle", ...(location ? { location } : {}) };
+    } else if (kind === "irrigation") {
+      const sources = selected ? (control ? [control] : []) : eligible;
+      const sourceValues = sources.map((source) => ({
+        source,
+        zone: source.type === "Irrigation" ? reading(source, "currentZone") : undefined,
+        active: source.type === "Switch" ? boolean(source, "active") : undefined,
+      }));
+      const activeSource = sourceValues.find(({ zone, active }) => active === true ||
+        zone !== undefined && Number.isInteger(zone) && zone >= 0 && zone <= 8);
+      const zone = activeSource?.zone;
+      const zoneControl = activeSource?.source;
+      let zoneName: string | undefined;
+      const zoneEvent = zoneControl?.stateIds.zones ? raw[zoneControl.stateIds.zones]?.event : undefined;
+      if (zone !== undefined && zone >= 0 && zone <= 7 && zoneEvent && typeof zoneEvent === "object" &&
+        "type" in zoneEvent && zoneEvent.type === "text" && "value" in zoneEvent && typeof zoneEvent.value === "string") {
+        try {
+          const zones: unknown = JSON.parse(zoneEvent.value);
+          if (Array.isArray(zones)) {
+            const match: unknown = zones.find((item: unknown) =>
+              item !== null && typeof item === "object" && "id" in item && item.id === zone);
+            if (match && typeof match === "object" && "name" in match && typeof match.name === "string") zoneName = match.name;
+          }
+        } catch {
+          console.warn("Invalid irrigation zones state received from Miniserver.");
+        }
+      }
+      const allOff = sourceValues.length > 0 && sourceValues.every(({ zone, active }) => zone === -1 || active === false);
+      const irrigationLocation = loc(zoneControl) ?? location;
+      statuses.irrigation = { state: activeSource ? "active" : allOff ? "off" : null, ...(irrigationLocation ? { location: irrigationLocation } : {}), ...(zoneName ? { zone: zoneName } : {}) };
+    } else if (kind === "alarm") {
+      const level = reading(control, "level");
+      const armed = boolean(control, "armed");
+      statuses.alarm = { state: level !== undefined && level > 0 ? "alarm" : level === 0 && armed !== undefined ? armed ? "armed" : "disarmed" : null, ...(location ? { location } : {}) };
+    } else {
+      const smokeSources = eligible;
+      const smokeValues = smokeSources.map((source) => ({ level: reading(source, "level"), cause: reading(source, "alarmCause") }));
+      const fireControl = controls.find((entry) => entry.id === selection.fire && entry.type === "Switch");
+      const waterControl = controls.find((entry) => entry.id === selection.water && entry.type === "Switch");
+      const fireInput = boolean(fireControl, "active");
+      const waterInput = boolean(waterControl, "active");
+      let result: "ok" | "fire" | "water" | "fireAndWater" | "alarm" | null = null;
+      if (smokeValues.some(({ level, cause }) => (level !== undefined && level > 0) || (cause !== undefined && cause > 0)) || fireInput || waterInput) {
+        const fire = fireInput || smokeValues.some(({ cause }) => cause !== undefined && (cause & 1) !== 0);
+        const water = waterInput || smokeValues.some(({ cause }) => cause !== undefined && (cause & 2) !== 0);
+        result = fire && water ? "fireAndWater" : fire ? "fire" : water ? "water" : "alarm";
+      } else if ((!selection.fireWater || control) && (!selection.fire || fireControl) && (!selection.water || waterControl) &&
+        (smokeSources.length > 0 || fireControl || waterControl) &&
+        smokeValues.every(({ level, cause }) => level === 0 && cause === 0) &&
+        (!fireControl || fireInput === false) && (!waterControl || waterInput === false)) result = "ok";
+      statuses.fireWater = { state: result, ...(location ? { location } : {}) };
+    }
+  }
+  const rooms = state.house.rooms.map((room) => {
+    const loxoneIds = links.filter((link) => link.houseRoomIds.includes(room.id)).map((link) => link.loxoneRoomId);
+    const climate = controls.filter((control) => control.roomId && loxoneIds.includes(control.roomId) &&
+      ["IRoomController", "IRoomControllerV2"].includes(control.type ?? ""));
+    const control = choose(climate, selection[`climate:${room.id}`]);
+    const sensor = controls.find((item) => item.id === selection[`temperature:${room.id}`] && item.type === "InfoOnlyAnalog");
+    const actual = reading(control, "tempActual") ?? reading(sensor, "value");
+    const target = reading(control, "tempTarget");
+    const activeMode = control?.type === "IRoomControllerV2" ? reading(control, "activeMode") : undefined;
+    const mode = activeMode === undefined ? undefined : ["Eco", "Comfort", "Gebouwbescherming", "Handmatig", "Uit"][activeMode];
+    const toC = (value: number | undefined, source?: LoxoneControl) => value === undefined ? null : source?.format?.includes("°F") ? (value - 32) * 5 / 9 : value;
+    const lights = controls.filter((item) => item.roomId && loxoneIds.includes(item.roomId) && item.type === "Switch");
+    const lightStates = lights.map((item) => boolean(item, "active"));
+    return {
+      roomId: room.id, temperatureC: toC(actual, reading(control, "tempActual") === undefined ? sensor : control), humidityPct: null,
+      lights: lights.length && lightStates.every((item) => item !== undefined)
+        ? { on: lightStates.filter(Boolean).length, total: lights.length } : null,
+      ...(control ? { heating: { targetC: toC(target, control), demandPct: null, active: null, ...(mode ? { mode } : {}) } } : {}),
+    };
+  });
+  const timestamps = connected
+    ? state.installations.filter((entry) => !entry.revokedAt).flatMap((entry) => entry.lastSeenAt ? [entry.lastSeenAt] : [])
+    : Object.values(state.rawStates ?? {}).map((entry) => entry.updatedAt);
+  return { measuredAt: timestamps.sort().at(-1) ?? new Date(0).toISOString(), rooms, houseStatuses: statuses };
+}

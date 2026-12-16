@@ -86,6 +86,7 @@ function scheduleReconnect(session: number): void {
   if (session !== generation || retry) return;
   connected = false;
   ready = false;
+  status = `Reconnecting. ${status}`;
   if (heartbeat) clearInterval(heartbeat);
   heartbeat = undefined;
   retry = setTimeout(() => {
@@ -100,7 +101,8 @@ async function start(): Promise<void> {
   if (!current) return;
   stop();
   const session = generation;
-  status = "Connecting to the configured Miniserver.";
+  status = "Reconnecting to the configured Miniserver.";
+  let disconnected = false;
   try {
     const config = await readLoxberryMiniserver(current.number);
     if (session !== generation) return;
@@ -108,6 +110,7 @@ async function start(): Promise<void> {
       if (session === generation) queueEvents(events, current, session);
     }, (reason) => {
       if (session !== generation) return;
+      disconnected = true;
       status = reason;
       if (connected) scheduleReconnect(session);
     }, current.loxoneToken, async (token) => {
@@ -118,9 +121,11 @@ async function start(): Promise<void> {
     client = next;
     const structure = await next.connect();
     if (session !== generation) return;
+    if (disconnected) throw new Error("Miniserver disconnected during synchronization.");
     await post("/api/bridge/inventory", { inventory: structureToInventory(structure, true) }, current);
     await post("/api/bridge/raw", { structure }, current);
     if (session !== generation) return;
+    if (disconnected) throw new Error("Miniserver disconnected during synchronization.");
     connected = true;
     ready = true;
     status = "Connected to the Miniserver (read-only).";
@@ -152,16 +157,25 @@ async function start(): Promise<void> {
 async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
   if (req.method === "GET" && path === "/health") {
-    return respond(res, 200, { mode: "miniserver", connected, status, number: settings?.number });
+    return respond(res, 200, { mode: "miniserver", connected, configured: Boolean(settings), status, number: settings?.number });
+  }
+  const configMatch = /^\/configuration\/([1-9]\d*)$/u.exec(path);
+  if (req.method === "GET" && configMatch) {
+    const config = await readLoxberryMiniserver(Number(configMatch[1]));
+    return respond(res, 200, { serialAvailable: Boolean(config.serial) });
   }
   if (req.method === "POST" && path === "/pair") {
     const input = await body(req);
     const number = Number(input.number);
-    const serial = typeof input.serial === "string" ? input.serial.replace(/[:-]/gu, "").toUpperCase() : "";
-    if (!Number.isSafeInteger(number) || number < 1 || !/^[0-9A-F]{12}$/u.test(serial) || typeof input.code !== "string") {
-      return respond(res, 400, { error: "Enter the LoxBerry Miniserver number and its 12-digit serial number." });
+    if (!Number.isSafeInteger(number) || number < 1 || typeof input.code !== "string") {
+      return respond(res, 400, { error: "Enter a valid LoxBerry Miniserver number and pairing code." });
     }
-    await readLoxberryMiniserver(number);
+    const config = await readLoxberryMiniserver(number);
+    const manualSerial = typeof input.serial === "string" ? input.serial.replace(/[:\s-]/gu, "").toUpperCase() : "";
+    const serial = manualSerial || config.serial || "";
+    if (!/^[0-9A-F]{12}$/u.test(serial)) {
+      return respond(res, 400, { error: "Enter the 12-digit Miniserver serial to verify the device's identity." });
+    }
     const response = await fetch(`${gatewayUrl}/api/bridge/pair`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -202,7 +216,8 @@ try {
   }
 }
 
-const server = createServer((req, res) => {
+export const server = createServer((req, res) => {
   void handle(req, res).catch(() => respond(res, 500, { error: "The Miniserver bridge request failed. Check LoxBerry settings." }));
 });
+server.on("close", stop);
 server.listen(port, "127.0.0.1", () => console.log(`Read-only Miniserver bridge listening on 127.0.0.1:${port}`));

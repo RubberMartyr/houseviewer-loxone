@@ -37,9 +37,6 @@ function capabilitiesFor(type: string | undefined): {
   if (type === "Switch") {
     return { capabilities: ["switch"], actionIds: { on: "On", off: "Off" } };
   }
-  if (type === "InfoOnlyAnalog" || type === "InfoOnlyDigital") {
-    return { capabilities: ["temperature"], actionIds: {} };
-  }
   return { capabilities: [], actionIds: {} };
 }
 
@@ -54,9 +51,11 @@ export function structureToInventory(input: unknown, includeParents = false): Lo
   const rooms = Object.entries(record(structure.rooms)).map(([key, value]) => {
     const room = record(value);
     const id = text(room.uuid) ?? key;
+    const description = text(room.description) ?? text(room.desc);
     return {
       id,
       ...(typeof room.name === "string" ? { name: room.name } : {}),
+      ...(description ? { description } : {}),
       ...(typeof room.floorName === "string" ? { floorLabel: room.floorName } : {}),
     };
   });
@@ -81,6 +80,7 @@ export function structureToInventory(input: unknown, includeParents = false): Lo
 
       seen.add(id);
       const type = text(control.type);
+      const format = text(record(control.details).format);
       const capability = capabilitiesFor(type);
       const name = text(control.name);
       controls.push({
@@ -88,6 +88,7 @@ export function structureToInventory(input: unknown, includeParents = false): Lo
         ...(name ? { name } : {}),
         ...(type ? { type } : {}),
         ...(roomId ? { roomId } : {}),
+        ...(format ? { format } : {}),
         stateIds: stateIdentifiers(control.states),
         capabilities: capability.capabilities,
         actionIds: capability.actionIds,

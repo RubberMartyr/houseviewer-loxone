@@ -7,7 +7,8 @@ from zipfile import ZipFile
 from playwright.sync_api import sync_playwright
 
 root = Path("dist/test-plugin")
-with ZipFile(next(Path("dist").glob("houseviewer-loxone-*.zip"))) as archive:
+version = json.loads(Path("package.json").read_text())["version"]
+with ZipFile(Path("dist") / f"houseviewer-loxone-{version}.zip") as archive:
     archive.extractall(root)
 house = json.loads((root / "bin/houseviewer-loxone/fixtures/house.json").read_text())
 floor = house["levels"][-1]
@@ -27,10 +28,15 @@ house["roofGraphEdges"] = [
     for a, b, kind in [(0, 1, "eave"), (2, 3, "eave"), (4, 5, "ridge"),
                        (0, 4, "slope"), (4, 3, "slope"), (1, 5, "slope"), (5, 2, "slope")]
 ]
-snapshot = dict(projectId="test", version=1, mode="demo", bridge="offline", states={},
+snapshot = dict(projectId="test", version=1, mode="miniserver", bridge="connected", states={},
                 commands=[], controlsByRoom={}, house=dict(revisionId="fixture", rooms=[
                     dict(id=r["id"], label=r["name"]) for r in house["rooms"]]),
                 loxone=dict(rooms=[], controls=[]), matching=dict(review=[], confirmed=[], automatic=[]))
+telemetry = dict(measuredAt="2099-01-01T00:00:00.000Z",
+                 rooms=[dict(roomId=r["id"], temperatureC=20.4, humidityPct=None, lights=None,
+                             heating=dict(targetC=18, demandPct=None, active=None)) for r in house["rooms"]],
+                 houseStatuses=dict(intercom=dict(state="ringing"), irrigation=dict(state="active"),
+                                    alarm=dict(state="armed"), fireWater=dict(state="fireAndWater")))
 
 
 def serve(route):
@@ -42,6 +48,10 @@ def serve(route):
         return route.fulfill(json=snapshot, headers=headers)
     if path.endswith("/house"):
         return route.fulfill(json={"architecturalHouse": house}, headers=headers)
+    if path.endswith("/telemetry"):
+        return route.fulfill(json=telemetry, headers=headers)
+    if path.endswith("/health"):
+        return route.fulfill(json={"configured": True, "status": "Connected"}, headers=headers)
     web = root / "webfrontend/htmlauth"
     file = web / (path.lstrip("/") or "index.html")
     if file.resolve().is_relative_to(web.resolve()) and file.is_file():
@@ -54,14 +64,20 @@ with sync_playwright() as pw:
     page = browser.new_page(viewport={"width": 1250, "height": 900})
     errors = []
     page.on("pageerror", lambda error: errors.append(error.stack or str(error)))
+    page.on("requestfailed", lambda request: print("Request failed", request.url, request.failure))
     page.route("**/*", serve)
     page.goto("http://localhost/")
     try:
-        page.locator(".viewer-frame canvas").first.wait_for(timeout=20000)
-        page.wait_for_timeout(3500)
+        page.locator(".viewer-page canvas").first.wait_for(timeout=20000)
+        page.get_by_text("Er wordt aangebeld").wait_for(timeout=20000)
+        page.get_by_text("Brand- en wateralarm").wait_for(timeout=20000)
+        assert page.get_by_text("Bewatering").count() > 0
+        assert page.get_by_text("Intercom").count() > 0
         assert not errors, errors
-        page.locator(".viewer-frame").screenshot(path="dist/gable.png", timeout=15000)
+        page.locator(".viewer-page").screenshot(path="dist/gable.png", timeout=15000)
     finally:
         print("Browser errors", errors)
+        if not page.locator(".viewer-page canvas").count():
+            print("Page content", page.locator("body").inner_text())
         browser.close()
     assert not errors, errors
