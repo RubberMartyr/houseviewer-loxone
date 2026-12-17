@@ -80,7 +80,20 @@ export function structureToInventory(input: unknown, includeParents = false): Lo
 
       seen.add(id);
       const type = text(control.type);
-      const format = text(record(control.details).actualFormat) ?? text(record(control.details).format);
+      const details = record(control.details);
+      const format = text(details.actualFormat) ?? text(details.format);
+      const energyFlow = (type === "EFM" || type === "EnergyFlowMonitor") && Array.isArray(details.nodes)
+        ? {
+          nodes: details.nodes.map(record).map((node) => ({
+            title: text(node.title) ?? "",
+            nodeType: text(node.nodeType) ?? "",
+            actualEfmState: text(node.actualEfmState),
+            ctrlUuid: uuidFrom(node.ctrlUuid),
+          })),
+          rest: details.rest === true || details.rest === 1,
+          restName: text(details.restName),
+          storageFormat: text(details.storageFormat),
+        } : undefined;
       const actionUuid = uuidFrom(control.uuidAction);
       const capability = capabilitiesFor(type);
       const name = text(control.name);
@@ -90,6 +103,10 @@ export function structureToInventory(input: unknown, includeParents = false): Lo
         ...(type ? { type } : {}),
         ...(roomId ? { roomId } : {}),
         ...(format ? { format } : {}),
+        ...(energyFlow ? { energyFlow } : {}),
+        storageFormat: text(details.storageFormat),
+        ...(typeof details.storageMax === "number" && details.storageMax > 0
+          ? { storageMax: details.storageMax } : {}),
         ...(actionUuid ? { actionUuid } : {}),
         stateIds: stateIdentifiers(control.states),
         capabilities: capability.capabilities,

@@ -172,3 +172,8 @@ code { font-size: 10px; }
   .match-row .text-button { grid-column: 1 / -1; grid-row: auto; justify-self: end; }
   .footer-actions { flex-wrap: wrap; }
 }
+
+.energy-branches { margin: 0; padding: 3px 0; border-top: 1px solid #525450; }
+.energy-branches > div { display: flex; justify-content: space-between; gap: .75rem; padding: 2px 0; }
+.energy-branches dt { overflow-wrap: anywhere; }
+.energy-branches dd { margin: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }

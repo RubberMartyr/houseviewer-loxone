@@ -1,3 +1,4 @@
+import { projectEnergy } from "./energy.js";
 import type { LoxoneControl } from "@houseviewer/contracts";
 import type { HouseStatuses, RoomSnapshot } from "@ive/houseviewer";
 import type { GatewayState } from "./store.js";
@@ -153,17 +154,9 @@ export function projectTelemetry(state: GatewayState, links: Link[], connected: 
     ? state.installations.filter((entry) => !entry.revokedAt).flatMap((entry) => entry.lastSeenAt ? [entry.lastSeenAt] : [])
     : Object.values(state.rawStates ?? {}).map((entry) => entry.updatedAt);
   const energyControl = source("energy");
-  const formatWithoutPrintf = energyControl?.format?.replace(/%[-+#0 ']*\d*(?:\.\d+)?[a-zA-Z]/giu, "").trim();
-  const unit = formatWithoutPrintf?.match(/(?:^|[^a-z])(kW|W)(?:$|[^a-z])/iu)?.[1]?.toLowerCase();
-  const watts = (key: string): number | null => {
-    const value = reading(energyControl, key);
-    return value === undefined || !unit ? null : value * (unit === "kw" ? 1000 : 1);
-  };
   return {
     measuredAt: timestamps.sort().at(-1) ?? new Date(0).toISOString(), rooms, houseStatuses: statuses,
-    ...(energyControl ? { energy: {
-      consumptionW: watts("Cpwr"), gridW: watts("Gpwr"), solarW: watts("Ppwr"), batteryW: watts("Spwr"),
-      batteryPercent: null, tariffEurPerKWh: null,
-    } } : {}),
+    ...(energyControl ? { energy: projectEnergy(energyControl, controls, reading,
+      source("energyLoad"), source("energyStorage")) } : {}),
   };
 }

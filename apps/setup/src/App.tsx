@@ -1,3 +1,4 @@
+import { EnergyBranches, type EnergyBranch } from "./EnergyBranches.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { HouseViewer, type HouseviewerJson, type RoomSnapshot, type ViewerTelemetrySource } from "@ive/houseviewer";
 import type { HouseInventory, LoxoneControl, MappingDecision } from "@houseviewer/contracts";
@@ -70,6 +71,8 @@ export function App({
   const apiBase = gatewayUrl.replace(/\/$/u, "");
   const apiProjectId = encodeURIComponent(projectId);
   const bridgeBase = bridgeUrl.replace(/\/$/u, "");
+  const viewerRoot = useRef<HTMLElement>(null);
+  const [branches, setBranches] = useState<EnergyBranch[]>([]);
   const telemetrySource = useMemo<ViewerTelemetrySource>(() => ({
     kind: "live",
     providesHeating: true,
@@ -78,7 +81,8 @@ export function App({
     async read(roomIds, signal) {
       const response = await fetch(`${apiBase}/api/projects/${apiProjectId}/telemetry`, { headers: roleHeaders, signal });
       if (!response.ok) throw new Error(`Could not read live telemetry (${response.status}).`);
-      const data = await response.json() as RoomSnapshot;
+      const data = await response.json() as RoomSnapshot & { energy?: { branches?: EnergyBranch[] } };
+      if (!signal?.aborted) setBranches(data.energy?.branches ?? []);
       const requested = new Set(roomIds);
       return { ...data, rooms: data.rooms.filter((room) => requested.has(room.roomId)) };
     },
@@ -434,8 +438,9 @@ export function App({
 
   if (screen === "viewer" && architecturalHouse) {
     return (
-      <main className="viewer-page">
+      <main className="viewer-page" ref={viewerRoot}>
         <HouseViewer model={architecturalHouse} viewerNavigation initialViewerScene={{ metric: "temperature" }} {...(snapshot?.mode === "miniserver" ? { telemetrySource } : {})} />
+        <EnergyBranches container={viewerRoot} branches={branches} />
         <nav className="viewer-navigation" aria-label="House navigation">
           <button className="primary" onClick={() => setScreen("connector")}>Connector</button>
           {bridgeStatus && <span role="status">{bridgeStatus}</span>}

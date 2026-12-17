@@ -64,6 +64,7 @@ export function TelemetrySources(props: Props) {
     {globalRows.filter(([key]) => !issuesOnly || issue(key) || key === "fireWater" &&
       (props.resolution.fire?.status === "broken" || props.resolution.water?.status === "broken")).map(([key, label]) =>
       <div key={key}>{row(key, label)}
+        {key === "energy" && <details className="source-details"><summary>Meter overrides (optional)</summary>{row("energyLoad", "Consumption branch meter")}{row("energyStorage", "Battery level meter")}</details>}
         {key === "fireWater" && <details className="source-details"><summary>Separate fire and water inputs (optional)</summary>{row("fire", "Fire input")}{row("water", "Water input")}</details>}
       </div>)}
     {floors.map((floor) => {
