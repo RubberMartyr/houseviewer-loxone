@@ -15,6 +15,8 @@ Sources may be selected in Connector when automatic selection is ambiguous.
 | Switch | active | Read-only light or explicitly selected irrigation/fire/water input, 0/1 |
 | Intercom, IntercomV2 | bell | 0 idle, 1 ringing; historic call timestamps are ignored |
 | Irrigation | currentZone, zones | -1 off, 0–8 active; zone name from zones text JSON when available |
+| InfoOnlyDigital | active | Explicitly selected irrigation input, 0 off / 1 active |
+| EnergyFlowMonitor (EFM) | Gpwr, Ppwr, Spwr, Cpwr | Grid, production, storage and consumption power. Convert W or kW from `details.actualFormat` to W; unknown units stay unknown. Grid positive is import; storage positive is discharge. |
 | Alarm | level, armed | Positive level means alarm; level 0 and armed 0/1 mean disarmed/armed |
 | SmokeAlarm | level, alarmCause | Positive alarm or cause takes precedence; cause bits 1/2 mean fire/water. Normal requires both zero. |
 
@@ -33,3 +35,7 @@ the IRoomController V2 state table documents `tempActual`, `tempTarget`,
 `activeMode`, and `uuidAction`, and the ClimateController state table defines
 the `controls` demand enum. V2 is available from Miniserver 10.0; individual
 states depend on firmware and configuration.
+The [Energy Flow Monitor structure](https://github.com/lubosstrejcek/loxone-docs-md/blob/main/structure-file/controls/energyflowmonitor.md)
+describes the actual format and node directions; Loxone's
+[energy monitor documentation](https://www.loxone.com/dede/kb/energie-monitor/)
+defines positive grid as import and positive storage as discharge.

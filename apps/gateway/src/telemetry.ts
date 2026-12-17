@@ -1,6 +1,7 @@
 import type { LoxoneControl } from "@houseviewer/contracts";
 import type { HouseStatuses, RoomSnapshot } from "@ive/houseviewer";
 import type { GatewayState } from "./store.js";
+import { resolveSources } from "./telemetry-sources.js";
 
 type Link = { loxoneRoomId: string; houseRoomIds: string[] };
 type StatusKind = "intercom" | "irrigation" | "alarm" | "fireWater";
@@ -11,15 +12,13 @@ const types: Record<StatusKind, string[]> = {
   fireWater: ["SmokeAlarm"],
 };
 
-function choose(controls: LoxoneControl[], selected?: string): LoxoneControl | undefined {
-  if (selected) return controls.find((control) => control.id === selected);
-  return controls.length === 1 ? controls[0] : undefined;
-}
-
 export function projectTelemetry(state: GatewayState, links: Link[], connected: boolean): RoomSnapshot {
   const raw = connected ? state.rawStates ?? {} : {};
   const controls = state.loxone.controls;
   const selection = state.telemetrySources ?? {};
+  const resolved = resolveSources(state.house, state.loxone, links, selection);
+  const source = (key: string) => controls.find((control) => control.id === resolved[key]?.sourceIds[0] &&
+    resolved[key]?.status !== "broken");
   const reading = (control: LoxoneControl | undefined, key: string): number | undefined => {
     const uuid = control?.stateIds[key];
     const event = uuid ? raw[uuid]?.event : undefined;
@@ -63,8 +62,9 @@ export function projectTelemetry(state: GatewayState, links: Link[], connected: 
   for (const kind of Object.keys(types) as StatusKind[]) {
     const selected = selection[kind];
     const eligible = controls.filter((control) => types[kind].includes(control.type ?? "") ||
-      (selected === control.id && kind === "irrigation" && control.type === "Switch"));
-    const control = choose(eligible, selected);
+      (selected === control.id && kind === "irrigation" && (control.type === "Switch" ||
+        control.type === "InfoOnlyDigital" && Boolean(control.stateIds.active))));
+    const control = source(kind);
     const location = loc(control);
     if (kind === "intercom") {
       const bell = boolean(control, "bell");
@@ -74,7 +74,7 @@ export function projectTelemetry(state: GatewayState, links: Link[], connected: 
       const sourceValues = sources.map((source) => ({
         source,
         zone: source.type === "Irrigation" ? reading(source, "currentZone") : undefined,
-        active: source.type === "Switch" ? boolean(source, "active") : undefined,
+        active: source.type === "Switch" || source.type === "InfoOnlyDigital" ? boolean(source, "active") : undefined,
       }));
       const activeSource = sourceValues.find(({ zone, active }) => active === true ||
         zone !== undefined && Number.isInteger(zone) && zone >= 0 && zone <= 8);
@@ -103,7 +103,7 @@ export function projectTelemetry(state: GatewayState, links: Link[], connected: 
       const armed = boolean(control, "armed");
       statuses.alarm = { state: level !== undefined && level > 0 ? "alarm" : level === 0 && armed !== undefined ? armed ? "armed" : "disarmed" : null, ...(location ? { location } : {}) };
     } else {
-      const smokeSources = eligible;
+      const smokeSources = selected ? (control ? [control] : []) : eligible;
       const smokeValues = smokeSources.map((source) => ({ level: reading(source, "level"), cause: reading(source, "alarmCause") }));
       const fireControl = controls.find((entry) => entry.id === selection.fire && entry.type === "Switch");
       const waterControl = controls.find((entry) => entry.id === selection.water && entry.type === "Switch");
@@ -123,11 +123,9 @@ export function projectTelemetry(state: GatewayState, links: Link[], connected: 
   }
   const rooms = state.house.rooms.map((room) => {
     const loxoneIds = links.filter((link) => link.houseRoomIds.includes(room.id)).map((link) => link.loxoneRoomId);
-    const climate = controls.filter((control) => control.roomId && loxoneIds.includes(control.roomId) &&
-      ["IRoomController", "IRoomControllerV2"].includes(control.type ?? ""));
-    const control = choose(climate, selection[`climate:${room.id}`]);
-    const sensor = controls.find((item) => item.id === selection[`temperature:${room.id}`] && item.type === "InfoOnlyAnalog");
-    const actual = reading(control, "tempActual") ?? reading(sensor, "value");
+    const control = source(`climate:${room.id}`);
+    const sensor = source(`temperature:${room.id}`);
+    const actual = reading(sensor, "value") ?? reading(control, "tempActual");
     const target = reading(control, "tempTarget");
     const activeMode = control?.type === "IRoomControllerV2" ? reading(control, "activeMode") : undefined;
     const mode = activeMode === undefined ? undefined : ["Eco", "Comfort", "Gebouwbescherming", "Handmatig", "Uit"][activeMode];
@@ -141,10 +139,11 @@ export function projectTelemetry(state: GatewayState, links: Link[], connected: 
       : control?.type === "IRoomController" && (reading(control, "mode") === 0 || reading(control, "mode") === 1 || reading(control, "mode") === 2)
         ? (["idle", "heating", "cooling"] as const)[reading(control, "mode")!] : undefined;
     const toC = (value: number | undefined, source?: LoxoneControl) => value === undefined ? null : source?.format?.includes("°F") ? (value - 32) * 5 / 9 : value;
-    const lights = controls.filter((item) => item.roomId && loxoneIds.includes(item.roomId) && item.type === "Switch");
+    const lights = controls.filter((item) => item.roomId && loxoneIds.includes(item.roomId) && item.type === "Switch" &&
+      !(state.lightExclusions ?? []).includes(item.id) && !Object.values(selection).includes(item.id));
     const lightStates = lights.map((item) => boolean(item, "active"));
     return {
-      roomId: room.id, temperatureC: toC(actual, reading(control, "tempActual") === undefined ? sensor : control), humidityPct: null,
+      roomId: room.id, temperatureC: toC(actual, reading(sensor, "value") === undefined ? control : sensor), humidityPct: null,
       lights: lights.length && lightStates.every((item) => item !== undefined)
         ? { on: lightStates.filter(Boolean).length, total: lights.length } : null,
       ...(control ? { heating: { targetC: toC(target, control), demandPct: null, active: null, ...(operation ? { operation } : {}), ...(mode ? { mode } : {}) } } : {}),
@@ -153,5 +152,17 @@ export function projectTelemetry(state: GatewayState, links: Link[], connected: 
   const timestamps = connected
     ? state.installations.filter((entry) => !entry.revokedAt).flatMap((entry) => entry.lastSeenAt ? [entry.lastSeenAt] : [])
     : Object.values(state.rawStates ?? {}).map((entry) => entry.updatedAt);
-  return { measuredAt: timestamps.sort().at(-1) ?? new Date(0).toISOString(), rooms, houseStatuses: statuses };
+  const energyControl = source("energy");
+  const unit = energyControl?.format?.match(/(?:^|[^a-z])(kW|W)(?:$|[^a-z])/iu)?.[1]?.toLowerCase();
+  const watts = (key: string): number | null => {
+    const value = reading(energyControl, key);
+    return value === undefined || !unit ? null : value * (unit === "kw" ? 1000 : 1);
+  };
+  return {
+    measuredAt: timestamps.sort().at(-1) ?? new Date(0).toISOString(), rooms, houseStatuses: statuses,
+    ...(energyControl ? { energy: {
+      consumptionW: watts("Cpwr"), gridW: watts("Gpwr"), solarW: watts("Ppwr"), batteryW: watts("Spwr"),
+      batteryPercent: null, tariffEurPerKWh: null,
+    } } : {}),
+  };
 }

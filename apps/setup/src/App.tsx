@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { HouseViewer, type HouseviewerJson, type RoomSnapshot, type ViewerTelemetrySource } from "@ive/houseviewer";
 import type { HouseInventory, LoxoneControl, MappingDecision } from "@houseviewer/contracts";
 import { visibleLoxoneRoomIds } from "./visible-rooms.js";
+import { TelemetrySources } from "./TelemetrySources.js";
 
 const DEMO_PROJECT_ID = "fixture-house";
 const GATEWAY = "";
@@ -31,6 +32,10 @@ type Snapshot = {
   };
   decisions: MappingDecision[];
   telemetrySources?: Record<string, string>;
+  sourceResolution: Record<string, { status: "automatic" | "explicit" | "ambiguous" | "missing" | "broken"; sourceIds: string[]; candidates: string[] }>;
+  lightExclusions: string[];
+  rawStateTimes: Record<string, string>;
+  telemetryConnected: boolean;
   version: number;
   bridge: "connected" | "stale" | "disconnected";
   mode?: "simulator" | "miniserver";
@@ -68,6 +73,7 @@ export function App({
   const telemetrySource = useMemo<ViewerTelemetrySource>(() => ({
     kind: "live",
     providesHeating: true,
+    providesEnergy: true,
     houseStatusKinds: ["intercom", "irrigation", "alarm", "fireWater"],
     async read(roomIds, signal) {
       const response = await fetch(`${apiBase}/api/projects/${apiProjectId}/telemetry`, { headers: roleHeaders, signal });
@@ -111,7 +117,6 @@ export function App({
       setBridgeConfigured(bridge.configured === true);
     }
     setSetupState(next.bridge === "connected" ? "connected" : next.bridge === "stale" ? "disconnected" : "waiting");
-    setMessage("");
   }, [apiBase, apiProjectId, roleHeaders, bridgeBase]);
 
   const refreshArchitecturalHouse = useCallback(async () => {
@@ -411,6 +416,18 @@ export function App({
     setSnapshot(data);
   }
 
+  async function saveLightExclusions(lightExclusions: string[]) {
+    if (!snapshot) return;
+    const response = await fetch(`${apiBase}/api/projects/${apiProjectId}/telemetry-sources`, {
+      method: "POST",
+      headers: roleHeaders,
+      body: JSON.stringify({ expectedVersion: snapshot.version, sources: snapshot.telemetrySources ?? {}, lightExclusions }),
+    });
+    const data = await response.json() as Snapshot & { error?: string };
+    if (!response.ok) throw new Error(data.error ?? "Could not save light exclusions.");
+    setSnapshot(data);
+  }
+
   function safeRun(action: () => Promise<void>) {
     void action().catch((error: unknown) => setMessage(error instanceof Error ? error.message : "Action failed."));
   }
@@ -669,34 +686,13 @@ export function App({
         </div>
       </section>
 
-      {snapshot.mode === "miniserver" && <section className="card controls">
-        <div className="section-title"><div><p className="eyebrow">LIVE DATA</p><h2>Telemetry sources</h2></div></div>
-        <p className="muted small">Automatic selection uses a single matching controller. Choose explicitly when there are multiple sources. Switch inputs selected as fire or water must be active when the alarm is active.</p>
-        {[
-          { key: "intercom", label: "Intercom", types: ["Intercom", "IntercomV2"] },
-          { key: "irrigation", label: "Irrigation", types: ["Irrigation", "Switch"] },
-          { key: "alarm", label: "Burglar alarm", types: ["Alarm"] },
-          { key: "fireWater", label: "Fire/water alarm", types: ["SmokeAlarm"] },
-          { key: "fire", label: "Fire alarm input", types: ["Switch"] },
-          { key: "water", label: "Water alarm input", types: ["Switch"] },
-          ...snapshot.house.rooms.flatMap((room) => [
-            { key: `climate:${room.id}`, label: `${room.label ?? room.id} · room controller`, types: ["IRoomController", "IRoomControllerV2"] },
-            { key: `temperature:${room.id}`, label: `${room.label ?? room.id} · temperature sensor`, types: ["InfoOnlyAnalog"] },
-          ]),
-        ].map((item) => {
-          const options = snapshot.loxone.controls.filter((control) => item.types.includes(control.type ?? ""));
-          if (!options.length) return null;
-          return <label className="telemetry-choice" key={item.key}>{item.label}
-            <select value={snapshot.telemetrySources?.[item.key] ?? ""} onChange={(event) => {
-              const value = event.target.value;
-              safeRun(() => saveTelemetrySource(item.key, value));
-            }}>
-              <option value="">Automatic / unknown</option>
-              {options.map((control) => <option key={control.id} value={control.id}>{control.name ?? control.id} · {loxoneById.get(control.roomId ?? "")?.name ?? "Unassigned"} · {control.id}</option>)}
-            </select>
-          </label>;
-        })}
-      </section>}
+      {snapshot.mode === "miniserver" && <TelemetrySources
+        house={snapshot.house} controls={snapshot.loxone.controls} loxoneRooms={snapshot.loxone.rooms}
+        resolution={snapshot.sourceResolution} rawStateTimes={snapshot.rawStateTimes}
+        connected={snapshot.telemetryConnected} lightExclusions={snapshot.lightExclusions}
+        onSelect={saveTelemetrySource} onExclude={saveLightExclusions}
+        onError={(error) => setMessage(error instanceof Error ? error.message : "Could not save source.")}
+      />}
 
       <section className="controls card">
         <div className="section-title"><div><p className="eyebrow">ROOM CONTROLS</p><h2>{selectedRoomId ? houseById.get(selectedRoomId)?.label ?? "Unnamed room" : "Select a linked room"}</h2></div>{selectedRoomId && <span className="count">{selectedControls.length} controls</span>}</div>

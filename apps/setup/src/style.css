@@ -128,6 +128,21 @@ footer { display: flex; justify-content: space-between; align-items: center; gap
 .footer-actions { display: flex; gap: 13px; }
 .text-button.danger { color: #9a5548; }
 .loading { padding: 28px; margin-top: 55px; color: #687467; }
+.source-row { display: grid; grid-template-columns: minmax(100px, 1fr) minmax(0, 3fr) auto; gap: 12px; align-items: center; padding: 10px 0; border-top: 1px solid #e6ece4; }
+.source-label { font-weight: 700; font-size: 12px; }
+.source-description { display: grid; gap: 3px; min-width: 0; font-size: 11px; overflow-wrap: anywhere; }
+.source-description small { color: #6f7a70; }
+.source-floor h3 { margin: 20px 0 8px; font-size: 13px; }
+.source-room, .source-details { padding: 10px 0; border-top: 1px solid #e6ece4; }
+.source-room summary, .source-details summary { cursor: pointer; font-size: 12px; }
+.source-details { margin-left: 18px; }
+.light-exclusion { display: block; padding: 5px 0; font-size: 11px; }
+.picker-backdrop { position: fixed; inset: 0; z-index: 20; background: #0008; display: grid; place-items: center; padding: 16px; }
+.source-picker { width: min(100%, 520px); max-height: 80vh; overflow-y: auto; padding: 20px; background: white; border-radius: 12px; }
+.source-picker > input { width: 100%; padding: 10px; border: 1px solid #d5ded5; border-radius: 6px; }
+.picker-option { display: grid; text-align: left; gap: 3px; width: 100%; padding: 10px; border: 0; border-bottom: 1px solid #eee; background: white; cursor: pointer; overflow-wrap: anywhere; }
+.picker-option:hover { background: #f0f7f0; }
+.picker-option small { color: #6f7a70; }
 code { font-size: 10px; }
 
 @media (max-width: 820px) {
@@ -146,6 +161,9 @@ code { font-size: 10px; }
 }
 
 @media (max-width: 440px) {
+  .source-row { grid-template-columns: 1fr auto; }
+  .source-description { grid-column: 1; }
+  .source-row > button { grid-column: 2; grid-row: 1 / 3; }
   .brand { font-size: 12px; }
   .connection { font-size: 9px; padding: 6px 8px; }
   .inventory-card, .matches, .controls { padding: 15px; }

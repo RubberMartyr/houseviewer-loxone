@@ -15,6 +15,7 @@ import { adaptArchitecturalHouse } from "@houseviewer/contracts/houseviewer";
 import { matchRooms, type AutomaticMapping } from "@houseviewer/matching";
 import { createStore, hashBridgeToken, newBridgeCredentials, type DemoCommand } from "./store.js";
 import { projectTelemetry } from "./telemetry.js";
+import { isCompatibleSource, resolveSources, sourceKeys } from "./telemetry-sources.js";
 
 const ROOT = resolve(fileURLToPath(new URL("../../../", import.meta.url)));
 const PROJECT_ID = process.env.DEMO_PROJECT_ID ?? "fixture-house";
@@ -271,17 +272,8 @@ function refreshAutomaticMappings(): void {
 const MAPPING_EXPORT_FORMAT = "houseviewer-loxone-mapping";
 
 function isValidTelemetrySource(key: string, value: unknown): boolean {
-  const validKey = ["intercom", "irrigation", "alarm", "fireWater", "fire", "water"].includes(key) ||
-    store.state.house.rooms.some((room) => `climate:${room.id}` === key || `temperature:${room.id}` === key);
-  const allowedTypes = key.startsWith("climate:") ? ["IRoomController", "IRoomControllerV2"]
-    : key.startsWith("temperature:") ? ["InfoOnlyAnalog"]
-    : key === "intercom" ? ["Intercom", "IntercomV2"]
-    : key === "irrigation" ? ["Irrigation", "Switch"]
-    : key === "alarm" ? ["Alarm"]
-    : key === "fireWater" ? ["SmokeAlarm"]
-    : ["Switch"];
-  return validKey && typeof value === "string" &&
-    (!value || store.state.loxone.controls.some((control) => control.id === value && allowedTypes.includes(control.type ?? "")));
+  return sourceKeys(store.state.house).includes(key) && typeof value === "string" &&
+    (!value || store.state.loxone.controls.some((control) => control.id === value && isCompatibleSource(key, control)));
 }
 
 function snapshot() {
@@ -302,6 +294,10 @@ function snapshot() {
     matching,
     decisions: store.state.decisions,
     telemetrySources: store.state.telemetrySources ?? {},
+    sourceResolution: resolveSources(house, loxone, [...matching.confirmed, ...matching.automatic], store.state.telemetrySources ?? {}),
+    lightExclusions: store.state.lightExclusions ?? [],
+    rawStateTimes: Object.fromEntries(Object.entries(store.state.rawStates ?? {}).map(([id, value]) => [id, value.updatedAt])),
+    telemetryConnected: !LIVE_MODE || connected && liveSynchronized,
     version: store.state.version,
     bridge: connected ? "connected" : newestSeen ? "stale" : "disconnected",
     mode: LIVE_MODE ? "miniserver" : "simulator",
@@ -390,16 +386,17 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     if (resource === "mapping" && req.method === "GET") {
       if (!requireDemo(req, res, projectId, "owner")) return;
       const current = snapshot();
-      const telemetryKeys = [
-        "intercom", "irrigation", "alarm", "fireWater", "fire", "water",
-        ...current.house.rooms.flatMap((room) => [`climate:${room.id}`, `temperature:${room.id}`]),
-      ];
+      const telemetryKeys = sourceKeys(current.house);
       return json(res, 200, {
         format: MAPPING_EXPORT_FORMAT,
         version: 1,
         exportedAt: new Date().toISOString(),
         decisions: store.state.decisions,
         telemetrySources: store.state.telemetrySources ?? {},
+        resolvedAutomaticSources: Object.fromEntries(Object.entries(current.sourceResolution)
+          .filter(([, resolution]) => resolution.status === "automatic")
+          .map(([key, resolution]) => [key, resolution.sourceIds])),
+        lightExclusions: store.state.lightExclusions ?? [],
         automaticMappings: store.state.automaticMappings,
         inventory: {
           houseviewer: {
@@ -449,8 +446,17 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       const sources: Record<string, string> = {};
       for (const [key, value] of Object.entries(input.telemetrySources)) {
         if (isValidTelemetrySource(key, value)) { if (value) sources[key] = value as string; }
-        else skipped.push(`Telemetry source ${key} is not valid for this installation`);
+        else skipped.push(`Telemetry source ${key} (${String(value)}) is missing or incompatible`);
       }
+      if (input.lightExclusions !== undefined && (!Array.isArray(input.lightExclusions) ||
+        input.lightExclusions.some((id: unknown) => typeof id !== "string"))) {
+        return json(res, 400, { error: "Invalid light exclusions." });
+      }
+      const lightExclusions = (input.lightExclusions ?? []).filter((id: string) => {
+        if (store.state.loxone.controls.some((control) => control.id === id)) return true;
+        skipped.push(`Light exclusion ${id}: control is missing`);
+        return false;
+      }) as string[];
       if (input.automaticMappings !== undefined && !Array.isArray(input.automaticMappings)) {
         return json(res, 400, { error: "Invalid automatic mappings." });
       }
@@ -476,6 +482,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       }
       store.state.decisions = decisions;
       store.state.telemetrySources = sources;
+      store.state.lightExclusions = lightExclusions;
       store.state.automaticMappings = automaticMappings;
       refreshAutomaticMappings();
       store.state.version += 1;
@@ -492,6 +499,13 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       for (const [key, value] of Object.entries(input.sources)) {
         if (!isValidTelemetrySource(key, value)) return json(res, 400, { error: "Invalid telemetry source selection." });
         if (value) sources[key] = value as string;
+      }
+      if (input.lightExclusions !== undefined) {
+        if (!Array.isArray(input.lightExclusions) || input.lightExclusions.some((id: unknown) =>
+          typeof id !== "string" || !store.state.loxone.controls.some((control) => control.id === id))) {
+          return json(res, 400, { error: "Invalid light exclusion." });
+        }
+        store.state.lightExclusions = [...new Set(input.lightExclusions as string[])];
       }
       store.state.telemetrySources = sources;
       store.state.version += 1;

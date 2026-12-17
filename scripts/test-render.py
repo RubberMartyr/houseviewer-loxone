@@ -146,7 +146,7 @@ with tempfile.TemporaryDirectory(prefix="houseviewer-packaged-route-") as data_d
          "capabilities": [], "actionIds": {}},
         {"id": "climate", "type": "ClimateController", "stateIds": {"controls": "climate-controls"},
          "capabilities": [], "actionIds": {}},
-        {"id": "door", "type": "Intercom", "stateIds": {"bell": "bell"}, "capabilities": [], "actionIds": {}},
+        {"id": "door", "name": "Front door", "type": "Intercom", "stateIds": {"bell": "bell"}, "capabilities": [], "actionIds": {}},
         {"id": "garden", "type": "Irrigation", "stateIds": {"currentZone": "zone", "zones": "zones"},
          "capabilities": [], "actionIds": {}},
         {"id": "security", "type": "Alarm", "stateIds": {"armed": "armed", "level": "alarm"},
@@ -253,6 +253,36 @@ with tempfile.TemporaryDirectory(prefix="houseviewer-packaged-route-") as data_d
             assert canvas.evaluate("(node) => node === document.querySelector('.viewer-page canvas')"), "viewer canvas remounted after a live update"
             assert not errors, errors
             page.locator(".viewer-page").screenshot(path="dist/gable.png", timeout=15000)
+            page.get_by_role("button", name="Connector", exact=True).click()
+            page.get_by_role("heading", name="Telemetry sources").wait_for()
+            original = {key: mapping[key] for key in ("format", "version", "decisions")}
+            original["telemetrySources"] = {"intercom": "door"}
+            upload_file = Path(data_dir) / "mapping-v1.json"
+            upload_file.write_text(json.dumps(original))
+            page.locator('input[accept="application/json,.json"]').set_input_files(str(upload_file))
+            page.get_by_text("Imported 1 confirmed decisions").wait_for(timeout=10000)
+            section = page.locator(".telemetry-overview")
+            intercom_row = section.locator(".source-row", has_text="Intercom").first
+            assert "Front door" in intercom_row.inner_text() and "explicit" in intercom_row.inner_text()
+            intercom_row.get_by_role("button", name="Change").click()
+            page.get_by_role("button", name="Automatic / no explicit choice").click()
+            page.wait_for_function("""() => [...document.querySelectorAll('.source-row')]
+              .some(row => row.textContent.includes('Intercom') && row.textContent.includes('automatic'))""")
+            page.reload()
+            page.get_by_role("button", name="Connector", exact=True).click()
+            page.get_by_role("heading", name="Telemetry sources").wait_for()
+            assert "automatic" in page.locator(".source-row", has_text="Intercom").first.inner_text()
+            with page.expect_download() as downloaded:
+                page.get_by_role("button", name="Export mapping (JSON)").click()
+            exported = json.loads(downloaded.value.path().read_text())
+            assert "intercom" not in exported["telemetrySources"]
+            assert exported["resolvedAutomaticSources"]["intercom"] == ["door"]
+            page.locator('input[accept="application/json,.json"]').set_input_files(str(downloaded.value.path()))
+            page.get_by_text("Imported 1 confirmed decisions").wait_for(timeout=10000)
+            assert "automatic" in page.locator(".source-row", has_text="Intercom").first.inner_text()
+            section.screenshot(path="dist/telemetry-desktop.png")
+            page.set_viewport_size({"width": 390, "height": 844})
+            section.screenshot(path="dist/telemetry-mobile.png")
             browser.close()
     finally:
         heartbeat_stop.set()

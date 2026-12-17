@@ -44,6 +44,7 @@ export type GatewayState = {
   rawStructure?: unknown;
   rawStates?: Record<string, { event: unknown; updatedAt: string }>;
   telemetrySources?: Record<string, string>;
+  lightExclusions?: string[];
 };
 
 export type GatewayStore = {

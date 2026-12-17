@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { structureToInventory } from "../../bridge/src/loxone.js";
 import { projectTelemetry } from "./telemetry.js";
+import { resolveSources } from "./telemetry-sources.js";
 import type { GatewayState } from "./store.js";
 
 const structure = {
@@ -122,5 +123,55 @@ describe("live telemetry projection", () => {
       expect(projectTelemetry(data, [], true).houseStatuses).toMatchObject({
         irrigation: { state: null }, fireWater: { state: null },
     });
+  });
+
+    it("uses explicit digital irrigation and retains a false reading", () => {
+      const data = state();
+      const control = data.loxone.controls.find((item) => item.id === "digital")!;
+      control.stateIds.active = "digital";
+      data.telemetrySources = { irrigation: "digital" };
+      data.rawStates!.digital!.event = { type: "value", id: "digital", value: 0 };
+      expect(projectTelemetry(data, [], true).houseStatuses?.irrigation?.state).toBe("off");
+      data.rawStates!.digital!.event = { type: "value", id: "digital", value: 1 };
+      expect(projectTelemetry(data, [], true).houseStatuses?.irrigation?.state).toBe("active");
+    });
+
+    it("converts EFM power using its declared unit and preserves partial and zero readings", () => {
+      const data = state();
+      data.loxone.controls.push({
+        id: "efm", type: "EnergyFlowMonitor", format: "%.3f kW",
+        stateIds: { Gpwr: "grid", Ppwr: "solar", Spwr: "battery" }, capabilities: [], actionIds: {},
+      });
+      data.rawStates!.grid = { event: { type: "value", id: "grid", value: 0 }, updatedAt: "2026-01-01T00:00:00Z" };
+      data.rawStates!.solar = { event: { type: "value", id: "solar", value: 1.2 }, updatedAt: "2026-01-01T00:00:00Z" };
+      expect(projectTelemetry(data, [], true).energy).toMatchObject({ gridW: 0, solarW: 1200, batteryW: null });
+      expect(projectTelemetry(data, [], false).energy).toMatchObject({ gridW: null, solarW: null });
+      data.loxone.controls.find((control) => control.id === "efm")!.format = undefined;
+      expect(projectTelemetry(data, [], true).energy).toMatchObject({ gridW: null, solarW: null });
+    });
+
+    it("resolves ambiguous and disconnected mappings independently of live values", () => {
+      const data = state();
+      data.loxone.controls.push({ id: "second-door", type: "Intercom", stateIds: { bell: "second-bell" }, capabilities: [], actionIds: {} });
+      expect(resolveSources(data.house, data.loxone, links, {}).intercom?.status).toBe("ambiguous");
+      expect(resolveSources(data.house, data.loxone, links, { intercom: "door" }).intercom).toMatchObject({
+        status: "explicit", sourceIds: ["door"],
+      });
+      expect(projectTelemetry(data, links, false).houseStatuses?.intercom?.state).toBeNull();
+      expect(resolveSources(data.house, data.loxone, links, { "climate:room": "missing" })["climate:room"]?.status).toBe("broken");
+    });
+
+    it("honours a separate sensor override and excludes configured non-light switches", () => {
+      const data = state();
+      data.loxone.controls.push(
+        { id: "sensor", type: "InfoOnlyAnalog", roomId: "living", stateIds: { value: "sensor-value" }, capabilities: [], actionIds: {} },
+        { id: "switch", type: "Switch", roomId: "living", stateIds: { active: "switch-state" }, capabilities: ["switch"], actionIds: {} },
+      );
+      data.telemetrySources = { "temperature:room": "sensor" };
+      data.rawStates!["sensor-value"] = { event: { type: "value", id: "sensor-value", value: 0 }, updatedAt: "2026-01-01T00:00:00Z" };
+      data.rawStates!["switch-state"] = { event: { type: "value", id: "switch-state", value: 1 }, updatedAt: "2026-01-01T00:00:00Z" };
+      expect(projectTelemetry(data, links, true).rooms[0]).toMatchObject({ temperatureC: 0, lights: { on: 1, total: 1 } });
+      data.lightExclusions = ["switch"];
+      expect(projectTelemetry(data, links, true).rooms[0]?.lights).toBeNull();
   });
 });

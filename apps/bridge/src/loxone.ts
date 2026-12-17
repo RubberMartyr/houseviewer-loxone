@@ -80,7 +80,7 @@ export function structureToInventory(input: unknown, includeParents = false): Lo
 
       seen.add(id);
       const type = text(control.type);
-      const format = text(record(control.details).format);
+      const format = text(record(control.details).actualFormat) ?? text(record(control.details).format);
       const actionUuid = uuidFrom(control.uuidAction);
       const capability = capabilitiesFor(type);
       const name = text(control.name);
