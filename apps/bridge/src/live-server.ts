@@ -63,13 +63,22 @@ async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
   return parsed as Record<string, unknown>;
 }
 
-async function post(path: string, value: unknown, current: Settings): Promise<void> {
-  const response = await fetch(`${gatewayUrl}${path}`, {
-    method: "POST",
-    headers: { authorization: `Bearer ${current.token}`, "content-type": "application/json" },
-    body: JSON.stringify(value),
-    signal: AbortSignal.timeout(10_000),
-  });
+async function post(path: string, value: unknown, current: Settings, timeoutMs = 10_000): Promise<void> {
+  const started = Date.now();
+  let response: Response;
+  try {
+    response = await fetch(`${gatewayUrl}${path}`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${current.token}`, "content-type": "application/json" },
+      body: JSON.stringify(value),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "request failed";
+    const message = `Gateway request ${path} failed after ${Date.now() - started} ms: ${reason}`;
+    console.error(message);
+    throw new Error(message);
+  }
   if (!response.ok) throw new Error(`Gateway rejected the Miniserver data (${response.status}).`);
 }
 
@@ -167,8 +176,13 @@ async function start(): Promise<void> {
     const initial = buffered;
     buffered = [];
     if (initial.length) queueEvents(initial, current, session);
+    let missedHeartbeats = 0;
     heartbeat = setInterval(() => {
-      void post("/api/bridge/heartbeat", {}, current).catch((error: unknown) => {
+      void post("/api/bridge/heartbeat", {}, current, 4000).then(() => {
+        missedHeartbeats = 0;
+      }, (error: unknown) => {
+        missedHeartbeats += 1;
+        if (missedHeartbeats < 3) return;
         status = error instanceof Error ? error.message : "Gateway heartbeat failed.";
         next.close();
       });

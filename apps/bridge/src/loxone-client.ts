@@ -135,6 +135,9 @@ export class LoxoneReadClient {
     const certificateResponse = await fetch(`http://${host}/jdev/sys/getcertificate`, {
       redirect: "error",
       signal: AbortSignal.timeout(10_000),
+    }).catch((error: unknown) => {
+      const reason = error instanceof Error ? error.message : "request failed";
+      throw new Error(`Miniserver certificate request to ${host} failed: ${reason}`);
     });
     if (!certificateResponse.ok) throw new Error("The Miniserver certificate could not be retrieved.");
     const length = Number(certificateResponse.headers.get("content-length") ?? 0);
