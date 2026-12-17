@@ -12,7 +12,7 @@ import {
   type MappingDecision,
 } from "@houseviewer/contracts";
 import { adaptArchitecturalHouse } from "@houseviewer/contracts/houseviewer";
-import { matchRooms } from "@houseviewer/matching";
+import { matchRooms, type AutomaticMapping } from "@houseviewer/matching";
 import { createStore, hashBridgeToken, newBridgeCredentials, type DemoCommand } from "./store.js";
 import { projectTelemetry } from "./telemetry.js";
 
@@ -389,12 +389,30 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     }
     if (resource === "mapping" && req.method === "GET") {
       if (!requireDemo(req, res, projectId, "owner")) return;
+      const current = snapshot();
+      const telemetryKeys = [
+        "intercom", "irrigation", "alarm", "fireWater", "fire", "water",
+        ...current.house.rooms.flatMap((room) => [`climate:${room.id}`, `temperature:${room.id}`]),
+      ];
       return json(res, 200, {
         format: MAPPING_EXPORT_FORMAT,
         version: 1,
         exportedAt: new Date().toISOString(),
         decisions: store.state.decisions,
         telemetrySources: store.state.telemetrySources ?? {},
+        automaticMappings: store.state.automaticMappings,
+        inventory: {
+          houseviewer: {
+            ...current.house,
+            rooms: current.house.rooms.map(({ polygon: _polygon, ...room }) => room),
+          },
+          loxone: current.loxone,
+        },
+        matching: current.matching,
+        telemetryOptions: Object.fromEntries(telemetryKeys.map((key) => [
+          key,
+          current.loxone.controls.filter((control) => isValidTelemetrySource(key, control.id)).map((control) => control.id),
+        ])),
       });
     }
     if (resource === "mapping/import" && req.method === "POST") {
@@ -433,16 +451,36 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         if (isValidTelemetrySource(key, value)) { if (value) sources[key] = value as string; }
         else skipped.push(`Telemetry source ${key} is not valid for this installation`);
       }
-      if (skipped.length && !decisions.length && !Object.keys(sources).length) {
+      if (input.automaticMappings !== undefined && !Array.isArray(input.automaticMappings)) {
+        return json(res, 400, { error: "Invalid automatic mappings." });
+      }
+      const automaticMappings: AutomaticMapping[] = [];
+      for (const entry of input.automaticMappings ?? []) {
+        if (!isRecord(entry) || typeof entry.loxoneRoomId !== "string" ||
+          !Array.isArray(entry.houseRoomIds) || !entry.houseRoomIds.length ||
+          typeof entry.revisionLastVerified !== "string" ||
+          !store.state.loxone.rooms.some((room) => room.id === entry.loxoneRoomId) ||
+          seen.has(entry.loxoneRoomId) ||
+          entry.houseRoomIds.some((id: unknown) => typeof id !== "string" ||
+            linked.has(id) || !store.state.house.rooms.some((room) => room.id === id && room.identityIsDurable))) {
+          skipped.push("Invalid or conflicting automatic room mapping");
+          continue;
+        }
+        const ids = entry.houseRoomIds as string[];
+        seen.add(entry.loxoneRoomId);
+        ids.forEach((id) => linked.add(id));
+        automaticMappings.push({ loxoneRoomId: entry.loxoneRoomId, houseRoomIds: ids, revisionLastVerified: entry.revisionLastVerified });
+      }
+      if (skipped.length && !decisions.length && !automaticMappings.length && !Object.keys(sources).length) {
         return json(res, 400, { error: "Nothing in this file matches this house and Miniserver.", skipped });
       }
       store.state.decisions = decisions;
       store.state.telemetrySources = sources;
-      store.state.automaticMappings = [];
+      store.state.automaticMappings = automaticMappings;
       refreshAutomaticMappings();
       store.state.version += 1;
       await store.save();
-      return json(res, 200, { ...snapshot(), imported: { decisions: decisions.length, telemetrySources: Object.keys(sources).length, skipped } });
+      return json(res, 200, { ...snapshot(), imported: { decisions: decisions.length, automaticMappings: automaticMappings.length, telemetrySources: Object.keys(sources).length, skipped } });
     }
     if (resource === "telemetry-sources" && req.method === "POST") {
       if (!requireDemo(req, res, projectId, "owner")) return;

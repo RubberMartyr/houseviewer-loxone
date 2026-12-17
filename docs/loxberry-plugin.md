@@ -43,6 +43,25 @@ them. Architectural rooms remain available as matching targets. Room names and
 Loxone descriptions can help distinguish floors; related or ambiguous names are
 suggested for confirmation. Existing confirmed and automatic mappings remain
 preserved.
+
+**Export mapping (JSON)** in the Connector includes every HouseViewer room and
+every Loxone room and control visible to the plugin, including empty rooms and
+unassigned controls. It includes automatic and confirmed matches, review
+candidates, unmatched rooms, explicit source selections, and the control IDs
+offered for each telemetry source. These options are type-compatible choices,
+not proof that a control supplies a particular measurement. The export can
+contain sensitive household names and identifiers; it does not contain tokens
+or credentials. The separate house model and live values are not included.
+
+**Import mapping (JSON)** replaces the saved manual decisions, automatic
+bindings, and explicit telemetry selections after validating their IDs against
+the current house and Miniserver. The inventories, matching results and
+telemetry options in the file are informational: change `decisions`,
+`automaticMappings` or `telemetrySources` to change the imported selections.
+Skipped entries are reported; older version 1 exports remain supported.
+Automatic matches and suggestions are recalculated after import. Keep a backup
+before importing.
+
 Configure the Miniserver and a least-privilege visualization account in
 LoxBerry's Miniserver settings. In the plugin, select **Connect Loxone**,
 provide its LoxBerry Miniserver number and, when not already configured in

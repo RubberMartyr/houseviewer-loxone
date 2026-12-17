@@ -133,6 +133,7 @@ describe("read-only Miniserver gateway", () => {
       ...exported,
       decisions: [{ loxoneRoomId: roomId, kind: "leave-unlinked", houseRoomIds: [], origin: "user", updatedAt: new Date().toISOString() },
         { loxoneRoomId: "gone", kind: "exclude", houseRoomIds: [], origin: "user", updatedAt: new Date().toISOString() }],
+      automaticMappings: [],
       telemetrySources: {},
     };
     const imported = await fetch(`${url}/api/projects/${projectId}/mapping/import`, { method: "POST", headers: owner, body: JSON.stringify(file) });
@@ -140,5 +141,72 @@ describe("read-only Miniserver gateway", () => {
     expect(await imported.json()).toMatchObject({ imported: { decisions: 1, skipped: [expect.stringContaining("gone")] } });
     const again = await (await fetch(`${url}/api/projects/${projectId}/mapping`, { headers: owner })).json() as { decisions: Array<{ loxoneRoomId: string }> };
     expect(again.decisions.map((entry) => entry.loxoneRoomId)).toEqual([roomId]);
+  });
+
+  it("exports all available rooms, controls, candidates and selected mappings for round-trip", async () => {
+    const pairing = await fetch(`${url}/api/pairings`, { method: "POST", headers: owner, body: JSON.stringify({ projectId }) });
+    const { code } = await pairing.json() as { code: string };
+    const paired = await fetch(`${url}/api/bridge/pair`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code }),
+    });
+    const { token } = await paired.json() as { token: string };
+    const inventory = {
+      schemaVersion: 1, source: "loxone", inventoryVersion: "mapping-export",
+      rooms: [
+        { id: "auto-room", name: "Keuken" },
+        { id: "ambiguous", name: "Badkamer" },
+        { id: "unmatched", name: "Unknown room" },
+      ],
+      controls: [
+        { id: "thermostat", name: "Controller", type: "IRoomControllerV2", roomId: "auto-room", stateIds: {}, capabilities: [], actionIds: {} },
+        { id: "unassigned", name: "Garden", type: "Switch", stateIds: {}, capabilities: ["switch"], actionIds: {} },
+        { id: "unknown", name: "Other", type: "Unsupported", roomId: "unmatched", stateIds: {}, capabilities: [], actionIds: {} },
+      ],
+    };
+    const inventoryResponse = await fetch(`${url}/api/bridge/inventory`, {
+      method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ inventory }),
+    });
+    expect(inventoryResponse.status).toBe(200);
+    expect((await fetch(`${url}/api/projects/${projectId}/mapping/import`, {
+      method: "POST", headers: owner,
+      body: JSON.stringify({ format: "houseviewer-loxone-mapping", version: 1, decisions: [], telemetrySources: {} }),
+    })).status).toBe(200);
+    const exportedResponse = await fetch(`${url}/api/projects/${projectId}/mapping`, { headers: owner });
+    const exported = await exportedResponse.json() as {
+      inventory: { houseviewer: { rooms: Array<{ id: string }> }; loxone: typeof inventory };
+      matching: { automatic: Array<{ loxoneRoomId: string }>; unmatchedHouseRooms: string[]; unmatchedLoxoneRooms: string[]; review: unknown[] };
+      telemetryOptions: Record<string, string[]>;
+      automaticMappings: Array<{ loxoneRoomId: string }>;
+      decisions: unknown[];
+      telemetrySources: Record<string, string>;
+    };
+    expect(exported.inventory.houseviewer.rooms.map((room) => room.id)).toContain("room-kitchen");
+    expect(exported.inventory.houseviewer.rooms.some((room) => exported.matching.unmatchedHouseRooms.includes(room.id))).toBe(true);
+    expect(exported.inventory.loxone).toEqual(inventory);
+    expect(exported.matching.automatic).toContainEqual(expect.objectContaining({ loxoneRoomId: "auto-room" }));
+    expect(exported.matching.review).toContainEqual(expect.objectContaining({
+      loxoneRoomId: "ambiguous",
+      candidates: expect.arrayContaining([
+        expect.objectContaining({ houseRoomId: "room-bath-ground" }),
+        expect.objectContaining({ houseRoomId: "room-bath-first" }),
+      ]),
+    }));
+    expect(exported.matching.unmatchedLoxoneRooms).toContain("unmatched");
+    expect(exported.telemetryOptions["climate:room-kitchen"]).toContain("thermostat");
+    expect(exported.telemetryOptions.irrigation).toContain("unassigned");
+    expect(exported.telemetryOptions.alarm).toEqual([]);
+    expect(JSON.stringify(exported)).not.toContain(token);
+    expect((await fetch(`${url}/api/projects/${projectId}/mapping`)).status).toBe(403);
+
+    exported.telemetrySources.irrigation = "unassigned";
+    const imported = await fetch(`${url}/api/projects/${projectId}/mapping/import`, {
+      method: "POST", headers: owner, body: JSON.stringify(exported),
+    });
+    expect(imported.status).toBe(200);
+    expect(await imported.json()).toMatchObject({
+      matching: { automatic: expect.arrayContaining([expect.objectContaining({ loxoneRoomId: "auto-room" })]) },
+      imported: { automaticMappings: 1, telemetrySources: 1, skipped: [] },
+    });
   });
 });

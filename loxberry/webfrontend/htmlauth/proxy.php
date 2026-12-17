@@ -34,7 +34,7 @@ if ($method !== "GET" && (
 }
 
 $gatewayRoute = preg_match(
-    "#\\A/api/(?:pairings|projects/[A-Za-z0-9._~-]+/(?:snapshot|telemetry|telemetry-sources|miniserver-data|house|decisions(?:/[A-Za-z0-9._~-]+)?|commands|house/revision|installations/revoke)|bridge/(?:inventory|heartbeat|commands|state))\\z#D",
+    "#\\A/api/(?:pairings|projects/[A-Za-z0-9._~-]+/(?:snapshot|telemetry|telemetry-sources|miniserver-data|mapping(?:/import)?|house|decisions(?:/[A-Za-z0-9._~-]+)?|commands|house/revision|installations/revoke)|bridge/(?:inventory|heartbeat|commands|state))\\z#D",
     $path
 ) === 1;
 $bridgeRoute = in_array($path, ["/pair", "/simulate-switch", "/health"], true)
@@ -51,11 +51,15 @@ $isHouseUpdate = $gatewayRoute && $method === "POST" && preg_match(
     "#\\A/api/projects/[A-Za-z0-9._~-]+/house\\z#D",
     $path
 ) === 1;
-$maxBodyBytes = $isHouseUpdate ? 8000000 : 131072;
+$isMappingImport = $gatewayRoute && $method === "POST" && preg_match(
+    "#\\A/api/projects/[A-Za-z0-9._~-]+/mapping/import\\z#D",
+    $path
+) === 1;
+$maxBodyBytes = ($isHouseUpdate || $isMappingImport) ? 8000000 : 131072;
 if ($requestBody === false || strlen($requestBody) > $maxBodyBytes) {
     http_response_code(413);
     header("Content-Type: application/json; charset=utf-8");
-    echo json_encode(["error" => $isHouseUpdate ? "House JSON must be no larger than 8 MB." : "Request body is too large."]);
+    echo json_encode(["error" => ($isHouseUpdate || $isMappingImport) ? "JSON must be no larger than 8 MB." : "Request body is too large."]);
     exit;
 }
 

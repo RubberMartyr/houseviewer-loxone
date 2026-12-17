@@ -193,6 +193,15 @@ with tempfile.TemporaryDirectory(prefix="houseviewer-packaged-route-") as data_d
                  {"expectedVersion": snap["version"],
                   "decision": {"loxoneRoomId": "kitchen", "kind": "link", "houseRoomIds": ["room-kitchen"],
                                "origin": "user", "updatedAt": "2026-12-16T00:00:00Z"}}, owner)
+    mapping_url = base_url + "/proxy.php?path=/api/projects/fixture-house/mapping"
+    mapping = request_json(mapping_url)
+    assert any(room["id"] == "room-kitchen" for room in mapping["inventory"]["houseviewer"]["rooms"])
+    assert any(control["id"] == "thermostat" for control in mapping["inventory"]["loxone"]["controls"])
+    assert "thermostat" in mapping["telemetryOptions"]["climate:room-kitchen"]
+    mapping["testPadding"] = "x" * 140000
+    imported_mapping = request_json(mapping_url + "/import", mapping, {"content-type": "application/json"})
+    assert imported_mapping["imported"]["decisions"] == 1
+    assert not imported_mapping["imported"]["skipped"]
     live = request_json(gateway_url + "/api/projects/fixture-house/telemetry", headers=owner)
     kitchen = next(room for room in live["rooms"] if room["roomId"] == "room-kitchen")
     assert kitchen["temperatureC"] == 20.4 and kitchen["heating"]["targetC"] == 18, kitchen

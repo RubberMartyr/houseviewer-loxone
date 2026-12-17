@@ -291,12 +291,12 @@ export function App({
       headers: roleHeaders,
       body: JSON.stringify(parsed),
     });
-    const data = await response.json() as Snapshot & { error?: string; skipped?: string[]; imported?: { decisions: number; telemetrySources: number; skipped: string[] } };
+    const data = await response.json() as Snapshot & { error?: string; skipped?: string[]; imported?: { decisions: number; automaticMappings: number; telemetrySources: number; skipped: string[] } };
     if (!response.ok) throw new Error([data.error ?? "Could not import the mapping.", ...(data.skipped ?? [])].join(" "));
     setSnapshot(data);
     const { imported } = data;
     if (imported) {
-      setMessage(`Imported ${imported.decisions} room matches and ${imported.telemetrySources} telemetry sources.${imported.skipped.length ? ` Skipped: ${imported.skipped.join("; ")}.` : ""}`);
+      setMessage(`Imported ${imported.decisions} confirmed decisions, ${imported.automaticMappings} automatic matches and ${imported.telemetrySources} telemetry sources.${imported.skipped.length ? ` Skipped: ${imported.skipped.join("; ")}.` : ""}`);
     }
   }
 
