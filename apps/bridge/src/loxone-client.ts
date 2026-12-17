@@ -147,7 +147,10 @@ export class LoxoneReadClient {
     const chunks: Uint8Array[] = [];
     let total = 0;
     for (;;) {
-      const { done, value } = await reader.read();
+      const { done, value } = await reader.read().catch((error: unknown) => {
+        const reason = error instanceof Error ? error.message : "read failed";
+        throw new Error(`Reading the Miniserver certificate from ${host} failed: ${reason}`);
+      });
       if (done) break;
       total += value.length;
       if (total > 100_000) {
