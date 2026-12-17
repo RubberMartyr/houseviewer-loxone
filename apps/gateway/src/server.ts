@@ -573,7 +573,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       if (LIVE_MODE && !liveSynchronized) {
         return json(res, 409, { error: "Miniserver session must reconnect and synchronize." });
       }
-      await store.save();
+      store.saveSoon();
       json(res, 200, { ok: true });
       return;
     }
@@ -636,7 +636,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
           }
         }
       }
-      await store.save();
+      store.saveSoon();
       return json(res, 200, { ok: true });
     }
     if (path === "/api/bridge/state" && req.method === "POST") {

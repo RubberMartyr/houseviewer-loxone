@@ -49,6 +49,7 @@ export type GatewayState = {
 export type GatewayStore = {
   state: GatewayState;
   save(): Promise<void>;
+  saveSoon(): void;
 };
 
 export function hashBridgeToken(token: string): string {
@@ -95,16 +96,31 @@ export async function createStore(
   }
 
   let saveChain = Promise.resolve();
+  let pending: NodeJS.Timeout | undefined;
+  const write = async (): Promise<void> => {
+    const snapshot = JSON.stringify(state, null, 2);
+    saveChain = saveChain.then(async () => {
+      const temporaryPath = `${filePath}.tmp`;
+      await writeFile(temporaryPath, snapshot, { mode: 0o600 });
+      await rename(temporaryPath, filePath);
+    });
+    await saveChain;
+  };
   return {
     state,
     async save() {
-      const snapshot = JSON.stringify(state, null, 2);
-      saveChain = saveChain.then(async () => {
-        const temporaryPath = `${filePath}.tmp`;
-        await writeFile(temporaryPath, snapshot, { mode: 0o600 });
-        await rename(temporaryPath, filePath);
-      });
-      await saveChain;
+      if (pending) clearTimeout(pending);
+      pending = undefined;
+      await write();
+    },
+    // High-frequency live data must not block requests (heartbeats) on slow storage.
+    saveSoon() {
+      if (pending) return;
+      pending = setTimeout(() => {
+        pending = undefined;
+        void write().catch((error: unknown) => console.error("Deferred state save failed:", error));
+      }, 5000);
+      pending.unref();
     },
   };
 }
