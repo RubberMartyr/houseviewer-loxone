@@ -2,6 +2,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { structureToInventory } from "../../bridge/src/loxone.js";
+import { parseEventTable } from "../../bridge/src/loxone-events.js";
 
 let dir = "";
 let url = "";
@@ -60,5 +62,64 @@ describe("read-only Miniserver gateway", () => {
     });
     expect(operate.status).toBe(403);
     expect((await fetch(`${url}/api/bridge/commands`, { headers })).status).toBe(403);
+  });
+
+  it("projects individual live states through the authorized telemetry endpoint", async () => {
+    const uuid = (number: number) => `${number.toString(16).padStart(8, "0")}-0000-0000-0000000000000000`;
+    const valueEvents = (values: Array<[number, number]>) => {
+      const buffer = Buffer.alloc(values.length * 24);
+      values.forEach(([id, value], index) => {
+        buffer.writeUInt32LE(id, index * 24);
+        buffer.writeDoubleLE(value, index * 24 + 16);
+      });
+      return parseEventTable(2, buffer);
+    };
+    const textEvent = (id: number, value: string) => {
+      const text = Buffer.from(value);
+      const buffer = Buffer.alloc(36 + Math.ceil(text.length / 4) * 4);
+      buffer.writeUInt32LE(id);
+      buffer.writeUInt32LE(99, 16);
+      buffer.writeUInt32LE(text.length, 32);
+      text.copy(buffer, 36);
+      return parseEventTable(3, buffer);
+    };
+    const pairing = await fetch(`${url}/api/pairings`, { method: "POST", headers: owner, body: JSON.stringify({ projectId }) });
+    const { code } = await pairing.json() as { code: string };
+    const paired = await fetch(`${url}/api/bridge/pair`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code }),
+    });
+    const { token } = await paired.json() as { token: string };
+    const bridgeHeaders = { "content-type": "application/json", authorization: `Bearer ${token}` };
+    expect((await fetch(`${url}/api/bridge/heartbeat`, { method: "POST", headers: bridgeHeaders, body: "{}" })).status).toBe(409);
+    const structure = {
+      rooms: { kitchen: { name: "Keuken" } },
+      controls: {
+        thermostat: { type: "IRoomControllerV2", room: "kitchen", uuidAction: uuid(50), states: { tempActual: uuid(1), tempTarget: uuid(2), comfortTemperature: uuid(3) } },
+        climate: { type: "ClimateController", states: { controls: uuid(5) } },
+        door: { type: "Intercom", states: { bell: uuid(4) } },
+      },
+    };
+    const post = (path: string, value: unknown) => fetch(`${url}${path}`, { method: "POST", headers: bridgeHeaders, body: JSON.stringify(value) });
+    expect((await post("/api/bridge/inventory", { inventory: structureToInventory(structure, true) })).status).toBe(200);
+    expect((await post("/api/bridge/raw", { structure })).status).toBe(200);
+    const events = [
+      ...valueEvents([[1, 20.4], [2, 18], [3, 21.5], [4, 1]]),
+      ...textEvent(5, '[{"uuid":"' + uuid(50) + '","demand":1}]'),
+    ];
+    expect((await post("/api/bridge/raw", { events })).status).toBe(200);
+    const response = await fetch(`${url}/api/projects/${projectId}/telemetry`, { headers: owner });
+    const telemetry = await response.json() as { rooms: Array<{ roomId: string; temperatureC: number; heating?: { targetC: number; operation?: string } }>; houseStatuses: unknown };
+    expect(telemetry.rooms.find((room) => room.roomId === "room-kitchen")).toMatchObject({ temperatureC: 20.4, heating: { targetC: 18, operation: "heating" } });
+    expect(telemetry.houseStatuses).toMatchObject({ intercom: { state: "ringing" } });
+    expect((await fetch(`${url}/api/projects/${projectId}/telemetry`)).status).toBe(403);
+    expect((await post("/api/bridge/raw", { events: valueEvents([[2, 19]]) })).status).toBe(200);
+    const updated = await (await fetch(`${url}/api/projects/${projectId}/telemetry`, { headers: owner })).json() as typeof telemetry;
+    expect(updated.rooms.find((room) => room.roomId === "room-kitchen")?.heating?.targetC).toBe(19);
+    expect((await post("/api/bridge/inventory", { inventory: structureToInventory(structure, true) })).status).toBe(200);
+    const reconnecting = await (await fetch(`${url}/api/projects/${projectId}/telemetry`, { headers: owner })).json() as typeof telemetry;
+    expect(reconnecting.houseStatuses).toMatchObject({ intercom: { state: null } });
+    expect((await post("/api/bridge/raw", { structure })).status).toBe(200);
+    const cleared = await (await fetch(`${url}/api/projects/${projectId}/telemetry`, { headers: owner })).json() as typeof telemetry;
+    expect(cleared.houseStatuses).toMatchObject({ intercom: { state: null } });
   });
 });

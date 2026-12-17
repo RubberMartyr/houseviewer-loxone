@@ -1,4 +1,4 @@
-import { constants, createCipheriv, createDecipheriv, generateKeyPairSync, privateDecrypt } from "node:crypto";
+import { constants, createCipheriv, createDecipheriv, createHmac, generateKeyPairSync, privateDecrypt } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LoxoneReadClient } from "./loxone-client.js";
 
@@ -7,6 +7,11 @@ const commands: string[] = [];
 let key = Buffer.alloc(0);
 let iv = Buffer.alloc(0);
 let denyLogin = false;
+let tokenAuthCode = 200;
+let plainTokenFailure = false;
+let refreshExpiry: unknown;
+let dropOnGetkey = false;
+const loxoneNow = () => Math.floor((Date.now() - Date.UTC(2009, 0, 1)) / 1000);
 
 function aes(plaintext: string): string {
   const bytes = Buffer.from(plaintext);
@@ -73,9 +78,21 @@ class FakeMiniserver extends EventTarget {
     } else if (command.startsWith("jdev/sys/getjwt/")) {
       result = JSON.stringify(denyLogin
         ? { LL: { Code: "401", value: "Unauthorized" } }
-        : { LL: { Code: "200", value: { token: "fake-token" } } });
+        : { LL: { Code: "200", value: { token: "fake-token", validUntil: loxoneNow() + 86400 } } });
     } else if (command.startsWith("authwithtoken/")) {
-      result = JSON.stringify({ LL: { Code: "200", value: {} } });
+      result = JSON.stringify({ LL: { Code: String(tokenAuthCode), value: {} } });
+      if (plainTokenFailure) {
+        this.frame(0, result);
+        return;
+      }
+    } else if (command === "jdev/sys/getkey") {
+      if (dropOnGetkey) {
+        this.close();
+        return;
+      }
+      result = JSON.stringify({ LL: { Code: "200", value: "0123456789abcdef" } });
+    } else if (command.startsWith("jdev/sys/refreshjwt/")) {
+      result = JSON.stringify({ LL: { Code: "200", value: { token: "rotated-token", validUntil: refreshExpiry ?? loxoneNow() + 172800 } } });
     } else if (command === "data/LoxAPP3.json") {
       result = JSON.stringify({ rooms: { room: { name: "Kitchen" } }, controls: {} });
     } else if (command === "jdev/sps/enablebinstatusupdate") {
@@ -94,6 +111,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
   commands.length = 0;
   denyLogin = false;
+  tokenAuthCode = 200;
+  plainTokenFailure = false;
+  refreshExpiry = undefined;
+  dropOnGetkey = false;
+  vi.useRealTimers();
 });
 
 describe("read-only Miniserver handshake", () => {
@@ -109,7 +131,7 @@ describe("read-only Miniserver handshake", () => {
     );
     await expect(client.connect()).resolves.toMatchObject({ rooms: { room: { name: "Kitchen" } } });
     expect(verify).toHaveBeenCalledWith("synthetic certificate", "0123456789AB");
-    expect(token).toHaveBeenCalledWith("fake-token");
+    expect(token).toHaveBeenCalledWith("fake-token", expect.any(Number));
     expect(events).toHaveBeenCalledWith([expect.objectContaining({ type: "value", value: 21.5 })]);
     expect(commands).toHaveLength(4);
     expect(commands[0]).toBe("jdev/sys/getkey2/test");
@@ -143,5 +165,101 @@ describe("read-only Miniserver handshake", () => {
     );
     await expect(client.connect()).rejects.toThrow("Miniserver request failed (401)");
     expect(commands.some((command) => command === "data/LoxAPP3.json")).toBe(false);
+  });
+
+  it("refreshes with a fresh challenge and persists the rotated token and Loxone expiry", async () => {
+    vi.stubGlobal("WebSocket", FakeMiniserver);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("synthetic certificate")));
+    const save = vi.fn(async () => {});
+    const expiry = loxoneNow() + 172800;
+    refreshExpiry = expiry;
+    const client = new LoxoneReadClient(
+      { name: "test", host: "127.0.0.1", port: 80, httpsPort: 443, preferHttps: false, username: "test", password: "example" },
+      "0123456789AB", () => {}, () => {}, "fake-token", save, async () => keys.publicKey,
+    );
+    await client.connect();
+    await client.refreshToken();
+    const proof = createHmac("sha256", Buffer.from("0123456789abcdef", "hex")).update("fake-token").digest("hex");
+    expect(commands.slice(-2)).toEqual(["jdev/sys/getkey", `jdev/sys/refreshjwt/${proof}/test`]);
+    expect(save).toHaveBeenCalledWith("rotated-token", Date.UTC(2009, 0, 1) + expiry * 1000);
+    client.close();
+  });
+
+  it("does not save a token with an invalid expiry", async () => {
+    vi.stubGlobal("WebSocket", FakeMiniserver);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("synthetic certificate")));
+    const save = vi.fn(async () => {});
+    refreshExpiry = "invalid";
+    const client = new LoxoneReadClient(
+      { name: "test", host: "127.0.0.1", port: 80, httpsPort: 443, preferHttps: false, username: "test", password: "example" },
+      "0123456789AB", () => {}, () => {}, "fake-token", save, async () => keys.publicKey,
+    );
+    await client.connect();
+    await expect(client.refreshToken()).rejects.toThrow("invalid token expiry");
+    expect(save).not.toHaveBeenCalled();
+    client.close();
+  });
+
+  it("schedules renewal for legacy tokens and cancels future refreshes on close", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.stubGlobal("WebSocket", FakeMiniserver);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("synthetic certificate")));
+    const save = vi.fn(async () => {});
+    const client = new LoxoneReadClient(
+      { name: "test", host: "127.0.0.1", port: 80, httpsPort: 443, preferHttps: false, username: "test", password: "example" },
+      "0123456789AB", () => {}, () => {}, "legacy-token", save, async () => keys.publicKey,
+    );
+    await client.connect();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(save).toHaveBeenCalledOnce();
+    client.close();
+    await vi.advanceTimersByTimeAsync(2 * 86400_000);
+    expect(save).toHaveBeenCalledOnce();
+  });
+
+  it("does not save or reschedule a refresh interrupted by disconnect", async () => {
+    vi.stubGlobal("WebSocket", FakeMiniserver);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("synthetic certificate")));
+    const save = vi.fn(async () => {});
+    const onClose = vi.fn();
+    const client = new LoxoneReadClient(
+      { name: "test", host: "127.0.0.1", port: 80, httpsPort: 443, preferHttps: false, username: "test", password: "example" },
+      "0123456789AB", () => {}, onClose, "fake-token", save, async () => keys.publicKey,
+    );
+    await client.connect();
+    dropOnGetkey = true;
+    await expect(client.refreshToken()).rejects.toThrow("disconnected");
+    expect(save).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledOnce();
+    client.close();
+  });
+
+  it("distinguishes encrypted token rejection from unencrypted authentication failures", async () => {
+    vi.stubGlobal("WebSocket", FakeMiniserver);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("synthetic certificate")));
+    const makeClient = () => new LoxoneReadClient(
+      { name: "test", host: "127.0.0.1", port: 80, httpsPort: 443, preferHttps: false, username: "test", password: "example" },
+      "0123456789AB", () => {}, () => {}, "old-token", async () => {}, async () => keys.publicKey,
+    );
+    tokenAuthCode = 401;
+    await expect(makeClient().connect()).rejects.toThrow("saved Miniserver token was rejected");
+    plainTokenFailure = true;
+    await expect(makeClient().connect()).rejects.toThrow("Miniserver request failed (401)");
+    tokenAuthCode = 429;
+    plainTokenFailure = false;
+    await expect(makeClient().connect()).rejects.toThrow("Miniserver request failed (429)");
+    expect(commands.some((command) => command.startsWith("jdev/sys/getjwt/"))).toBe(false);
+  });
+
+  it("never authenticates when device identity verification fails", async () => {
+    vi.stubGlobal("WebSocket", FakeMiniserver);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("synthetic certificate")));
+    const client = new LoxoneReadClient(
+      { name: "test", host: "127.0.0.1", port: 80, httpsPort: 443, preferHttps: false, username: "test", password: "example" },
+      "0123456789AB", () => {}, () => {}, "old-token", async () => {},
+      async () => { throw new Error("Certificate identity mismatch"); },
+    );
+    await expect(client.connect()).rejects.toThrow("Certificate identity mismatch");
+    expect(commands).toEqual([]);
   });
 });

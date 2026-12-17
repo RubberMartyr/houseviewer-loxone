@@ -8,6 +8,8 @@
 
 * { box-sizing: border-box; }
 body { margin: 0; min-width: 320px; }
+.viewer-page { width: 100%; height: 100dvh; position: relative; }
+.viewer-navigation { position: absolute; z-index: 30; bottom: 12px; right: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; max-width: calc(100% - 24px); padding: 8px; border-radius: 9px; background: #fffffff0; box-shadow: 0 2px 12px #0002; font-size: 11px; }
 button, input { font: inherit; }
 button { cursor: pointer; }
 .shell { max-width: 1260px; margin: 0 auto; padding: 28px 34px 40px; }
@@ -55,6 +57,10 @@ h1 { font-size: clamp(32px, 4vw, 48px); line-height: 1.12; letter-spacing: -1.5p
 .section-title h2 { font-size: 18px; margin: 0; letter-spacing: -.3px; }
 .count { font-size: 11px; color: #56715c; background: #eaf1e9; padding: 6px 9px; border-radius: 20px; white-space: nowrap; }
 .room-list { margin-top: 13px; }
+.room-filter { display: flex; align-items: center; gap: 6px; color: #687467; font-size: 11px; }
+.room-filter input { accent-color: #315b48; }
+.telemetry-choice { display: grid; grid-template-columns: minmax(150px, 1fr) minmax(180px, 2fr); gap: 8px; align-items: center; margin: 8px 0; font-size: 12px; }
+.telemetry-choice select { min-width: 0; padding: 6px; }
 .room-row, .loxone-row { display: flex; width: 100%; gap: 10px; align-items: center; justify-content: space-between; padding: 10px 8px; min-height: 50px; border: 0; border-top: 1px solid #f0f0eb; background: #fff; text-align: left; }
 .room-row { border-radius: 7px; }
 .room-row:hover, .room-row.selected { background: #f0f6f0; }

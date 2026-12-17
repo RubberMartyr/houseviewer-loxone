@@ -72,8 +72,8 @@ export class LoxoneSocket {
     });
   }
 
-  close(): void {
-    this.fail("Miniserver connection closed.");
+  close(reason = "Miniserver connection closed."): void {
+    this.fail(reason);
   }
 
   private fail(reason: string): void {

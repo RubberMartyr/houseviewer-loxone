@@ -15,12 +15,13 @@ describe("LoxBerry Miniserver configuration", () => {
     await writeFile(join(sdk, "System.pm"), `
 package LoxBerry::System;
 sub get_miniservers {
-  return (1 => {
+  my $entry = {
     Name => 'Test server', IPAddress => '127.0.0.1',
     Port => 8080, PortHttps => 8443, PreferHttps => 0,
     Admin_RAW => 'test-user', Pass_RAW => 'test-password',
     Admin => 'encoded-user', Pass => 'encoded-password',
-  });
+  };
+  return (1 => $entry, 3 => { %$entry, UseCloudDNS => 1, CloudURL => '504f12345678' });
 }
 sub is_enabled { return $_[0] ? 1 : 0; }
 1;
@@ -49,5 +50,10 @@ sub is_enabled { return $_[0] ? 1 : 0; }
   it("reports missing or invalid selections without returning credentials", async () => {
     await expect(readLoxberryMiniserver(2)).rejects.toThrow("Could not read the selected Miniserver");
     await expect(readLoxberryMiniserver(0)).rejects.toThrow("Invalid Miniserver number");
+  });
+
+  it("uses the configured CloudDNS serial when available", async () => {
+    await expect(readLoxberryMiniserver(3)).resolves.toMatchObject({ serial: "504F12345678" });
+    expect((await readLoxberryMiniserver(1)).serial).toBeUndefined();
   });
 });

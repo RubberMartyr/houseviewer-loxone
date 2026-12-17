@@ -7,6 +7,22 @@ import { LoxoneSocket } from "./loxone-socket.js";
 
 type JsonObject = Record<string, unknown>;
 
+class MiniserverResponseError extends Error {
+  constructor(readonly code: number) {
+    super(`Miniserver request failed (${Number.isFinite(code) ? code : "invalid response"}).`);
+  }
+}
+
+export class SavedTokenRejectedError extends Error {
+  constructor() {
+    super("The saved Miniserver token was rejected.");
+  }
+}
+
+const LOXONE_EPOCH_MS = Date.UTC(2009, 0, 1);
+const MAX_REFRESH_DELAY_MS = 24 * 60 * 60 * 1000;
+const MIN_REFRESH_DELAY_MS = 30 * 1000;
+
 function object(value: unknown): JsonObject {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid Miniserver response.");
   return value as JsonObject;
@@ -20,7 +36,7 @@ function ll(raw: string): JsonObject {
     throw new Error("Invalid Miniserver response.");
   }
   const code = Number(parsed.Code ?? parsed.code);
-  if (code !== 200) throw new Error(`Miniserver request failed (${Number.isFinite(code) ? code : "invalid response"}).`);
+  if (code !== 200) throw new MiniserverResponseError(code);
   return parsed;
 }
 
@@ -46,6 +62,8 @@ export class LoxoneReadClient {
   private socket: LoxoneSocket | undefined;
   private token: string | undefined;
   private encryption: LoxoneEncryptionSession | undefined;
+  private refreshTimer: NodeJS.Timeout | undefined;
+  private tokenValidUntil: number | undefined;
   private readonly clientId = randomBytes(16).toString("hex").replace(
     /^(.{8})(.{4})(.{4})(.{16})$/u, "$1-$2-$3-$4",
   );
@@ -56,10 +74,57 @@ export class LoxoneReadClient {
     private readonly onEvents: (events: LoxoneEvent[]) => void,
     private readonly onClose: (reason: string) => void,
     existingToken?: string,
-    private readonly onToken: (token: string) => Promise<void> = async () => {},
+    private readonly onToken: (token: string, validUntil: number) => Promise<void> = async () => {},
     private readonly verifyCertificate = verifyMiniserverCertificate,
+    existingValidUntil?: number,
   ) {
     this.token = existingToken;
+    this.tokenValidUntil = existingValidUntil;
+  }
+
+  private async saveToken(value: unknown): Promise<void> {
+    const data = object(value);
+    const token = string(data.token);
+    const seconds = data.validUntil;
+    if (typeof seconds !== "number" || !Number.isSafeInteger(seconds) || LOXONE_EPOCH_MS + seconds * 1000 <= Date.now() + 60_000) {
+      throw new Error("The Miniserver returned an invalid token expiry.");
+    }
+    const validUntil = LOXONE_EPOCH_MS + seconds * 1000;
+    try {
+      await this.onToken(token, validUntil);
+    } catch (error) {
+      throw new Error("Could not save Miniserver token settings.", { cause: error });
+    }
+    this.token = token;
+    this.tokenValidUntil = validUntil;
+  }
+
+  private scheduleTokenRefresh(): void {
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    const remaining = this.tokenValidUntil === undefined ? 0 : this.tokenValidUntil - Date.now();
+    const delay = Math.max(MIN_REFRESH_DELAY_MS, Math.min(MAX_REFRESH_DELAY_MS, remaining / 2));
+    this.refreshTimer = setTimeout(() => {
+      this.refreshTimer = undefined;
+      void this.refreshToken().catch((error: unknown) => {
+        const reason = `Miniserver token refresh failed: ${error instanceof Error ? error.message : "unknown error"}`;
+        console.error(reason);
+        this.socket?.close(reason);
+      });
+    }, delay);
+  }
+
+  async refreshToken(): Promise<void> {
+    const socket = this.socket;
+    const encryption = this.encryption;
+    const token = this.token;
+    if (!socket || !encryption || !token) throw new Error("Cannot refresh a disconnected Miniserver token.");
+    const keyResponse = encryptedResponse(await socket.request(encryption.encryptCommand("jdev/sys/getkey", true)), encryption);
+    const proof = tokenChallenge(token, string(keyResponse.value), "SHA256");
+    const user = encodeURIComponent(this.config.username);
+    const response = encryptedResponse(await socket.request(encryption.encryptCommand(`jdev/sys/refreshjwt/${proof}/${user}`, true)), encryption);
+    if (socket !== this.socket) throw new Error("Miniserver connection was replaced during token refresh.");
+    await this.saveToken(response.value);
+    if (socket === this.socket) this.scheduleTokenRefresh();
   }
 
   async connect(): Promise<unknown> {
@@ -96,7 +161,15 @@ export class LoxoneReadClient {
     if (certificate.length > 100_000) throw new Error("The Miniserver certificate response is too large.");
     const publicKey = await this.verifyCertificate(certificate, this.serial);
     const encryption = new LoxoneEncryptionSession(publicKey);
-    const socket = new LoxoneSocket(`ws://${host}/ws/rfc6455`, this.onEvents, this.onClose);
+    const socket = new LoxoneSocket(`ws://${host}/ws/rfc6455`, this.onEvents, (reason) => {
+      if (this.socket === socket) {
+        if (this.refreshTimer) clearTimeout(this.refreshTimer);
+        this.refreshTimer = undefined;
+        this.socket = undefined;
+        this.encryption = undefined;
+      }
+      this.onClose(reason);
+    });
     this.encryption = encryption;
     this.socket = socket;
     try {
@@ -107,7 +180,15 @@ export class LoxoneReadClient {
       const user = encodeURIComponent(this.config.username);
       if (this.token) {
         const proof = tokenChallenge(this.token, challenge, "SHA256");
-        encryptedResponse(await socket.request(encryption.encryptCommand(`authwithtoken/${proof}/${user}`, true)), encryption);
+        const response = await socket.request(encryption.encryptCommand(`authwithtoken/${proof}/${user}`, true));
+        try {
+          encryptedResponse(response, encryption);
+        } catch (error) {
+          if (!response.trimStart().startsWith("{") && error instanceof MiniserverResponseError && error.code === 401) {
+            throw new SavedTokenRejectedError();
+          }
+          throw error;
+        }
       } else {
         const keyResponse = encryptedResponse(await socket.request(encryption.encryptCommand(`jdev/sys/getkey2/${user}`, true)), encryption);
         const key = object(keyResponse.value);
@@ -116,8 +197,7 @@ export class LoxoneReadClient {
         );
         const command = `jdev/sys/getjwt/${hash}/${user}/4/${this.clientId}/HouseViewer%20Loxone`;
         const tokenResponse = encryptedResponse(await socket.request(encryption.encryptCommand(command, true)), encryption);
-        this.token = string(object(tokenResponse.value).token);
-        await this.onToken(this.token);
+        await this.saveToken(tokenResponse.value);
       }
       const rawStructure = await socket.request("data/LoxAPP3.json");
       let structure: unknown;
@@ -133,6 +213,7 @@ export class LoxoneReadClient {
         throw new Error(`The Miniserver returned an incomplete LoxAPP3.json (keys: ${keys || "none"}${code !== undefined ? `, code: ${String(code)}` : ""}).`);
       }
       ll(await socket.request(encryption.encryptCommand("jdev/sps/enablebinstatusupdate", false)));
+      this.scheduleTokenRefresh();
       return structure;
     } catch (error) {
       socket.close();
@@ -142,6 +223,8 @@ export class LoxoneReadClient {
   }
 
   close(): void {
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.refreshTimer = undefined;
     this.socket?.close();
     this.socket = undefined;
     this.encryption = undefined;

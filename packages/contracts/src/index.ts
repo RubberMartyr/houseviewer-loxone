@@ -23,6 +23,8 @@ export const LoxoneControlSchema = z.object({
   name: z.string().optional(),
   type: z.string().optional(),
   roomId: z.string().optional(),
+  format: z.string().optional(),
+  actionUuid: z.string().optional(),
   stateIds: z.record(z.string(), z.string()),
   capabilities: z.array(z.enum(["temperature", "switch"])),
   actionIds: z.object({ on: z.string().optional(), off: z.string().optional() }),
@@ -31,6 +33,7 @@ export const LoxoneControlSchema = z.object({
 export const LoxoneRoomSchema = z.object({
   id: z.string().min(1),
   name: z.string().optional(),
+  description: z.string().optional(),
   floorLabel: z.string().optional(),
 });
 

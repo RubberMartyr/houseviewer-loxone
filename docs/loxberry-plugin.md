@@ -25,27 +25,38 @@ npm ci
 npm run build:loxberry
 ```
 
-The renderer is installed from `vendor/ive-houseviewer-0.1.0.tgz`, a package
-built from the private `vite-houseplan` checkout. It is not downloaded from
-public npm during plugin builds. To refresh the bundled renderer, build and
-pack it from the private source checkout, replace the tarball in `vendor/`, and
-run `npm install ./vendor/ive-houseviewer-0.1.0.tgz` in this repository before
-building the plugin.
+The renderer is installed from the versioned tarball in `vendor/`, built from
+the private `vite-houseplan` checkout. It is not downloaded from public npm
+during plugin builds. See `docs/houseviewer-integration.md` for the pinned
+revision and update procedure.
 
 The result is `dist/houseviewer-loxone-0.1.0.zip`. Upload it in the LoxBerry
 Plugin Management page. Open **HouseViewer Loxone** from the plugin menu to
-view the current house model or upload a validated replacement JSON. The
+view the current house model. Choose **Connector** to upload a validated replacement JSON
+or manage the Miniserver, and **Back to Viewer** to return. The
 previous model is backed up before replacement. Models with a level footprint
 but no rooms can be viewed; room matching requires a model containing rooms.
 Existing room decisions are retained for review when rooms are missing.
+The **Hide Loxone rooms without controls** checkbox is enabled by default and
+hides empty Loxone rooms and their matches and review questions without deleting
+them. Architectural rooms remain available as matching targets. Room names and
+Loxone descriptions can help distinguish floors; related or ambiguous names are
+suggested for confirmation. Existing confirmed and automatic mappings remain
+preserved.
 Configure the Miniserver and a least-privilege visualization account in
 LoxBerry's Miniserver settings. In the plugin, select **Connect Loxone**,
-provide its LoxBerry Miniserver number and its 12-character serial number, and
+provide its LoxBerry Miniserver number and, when not already configured in
+LoxBerry's CloudDNS settings, its 12-character serial number, and
 select **Connect configured Miniserver**. The serial pins the intended
 device certificate; do not enter a password in the plugin. The plugin obtains
 credentials from the LoxBerry SDK, stores its tokens locally with file mode
 0600, and never sends control commands. Connection errors appear in the plugin.
-If authentication is rejected or the token expires, create a new pairing.
+The bridge refreshes its Miniserver token before expiry and, when a stored
+expiry has passed or the server explicitly rejects an encrypted token login,
+obtains a new one using the LoxBerry credentials. A rejected password or an
+ambiguous unencrypted authentication error stops retries to avoid lockouts;
+check the LoxBerry credentials and bridge log before reconnecting. Certificate
+and serial verification remain mandatory on every connection.
 
 The bridge retains the complete structure and received state tables permitted
 to the configured account. **Download Miniserver data** exports them locally;
@@ -58,6 +69,11 @@ The LoxBerry page proxies only fixed API routes to loopback services;
 it does not forward arbitrary URLs or commands. The bridge starts after
 installation and at boot. Its JSON persistence remains in the plugin data
 directory across plugin updates.
+The upgrade scripts stop the services and preserve the gateway and bridge
+state before LoxBerry purges the plugin directory, then restore them before
+starting. A temporarily unavailable Miniserver is retried using the saved
+serial and credentials. If an earlier update already deleted those files, they
+cannot be reconstructed and the house and pairing must be restored separately.
 
 ## Updates
 

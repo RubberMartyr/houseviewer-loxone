@@ -41,10 +41,10 @@ export type MatchResult = {
 const synonymGroups = [
   ["kitchen", "keuken"],
   ["living room", "living", "woonkamer"],
-  ["entrance hall", "hallway", "inkomhal", "gang"],
+  ["entrance hall", "hallway", "hal", "inkom hal", "inkomhal", "gang"],
   ["bathroom", "badkamer"],
   ["bedroom", "slaapkamer"],
-  ["dining room", "dining", "eetkamer"],
+  ["dining room", "dining", "eetkamer", "eethoek"],
   ["toilet", "wc"],
 ] as const;
 
@@ -81,24 +81,52 @@ function editSimilarity(left: string, right: string): number {
   return 1 - previous[right.length]! / Math.max(left.length, right.length);
 }
 
+function floor(value: string | undefined): string | undefined {
+  const label = normalize(value);
+  if (/\b(kelder|basement|souterrain)\b/u.test(label)) return "basement";
+  if (/\b(gelijkvloers|beneden|ground floor|begane grond)\b/u.test(label)) return "ground";
+  if (/\b(boven|upstairs|eerste verdieping|first floor|1e verdieping|1ste verdieping|1st floor|verdieping 1)\b/u.test(label)) return "first";
+  if (/\b(tweede verdieping|second floor|2e verdieping|2de verdieping|2nd floor|verdieping 2)\b/u.test(label)) return "second";
+  return undefined;
+}
+
+function withoutFloor(value: string): string {
+  return value.replace(/\b(?:boven|beneden|upstairs|gelijkvloers|begane grond|ground floor|first floor|second floor|eerste verdieping|tweede verdieping|[12](?:e|ste|de|st|nd) verdieping|verdieping [12]|[12](?:st|nd) floor)\b/gu, "").trim().replace(/\s+/gu, " ");
+}
+
+function relatedNames(left: string, right: string): boolean {
+  const aliases = [["berging", "wasplaats", "wasruimte", "laundry", "utility room"]];
+  const parts = (value: string) => value.split(/\s*(?:\/|&|\+|\ben\b)\s*/iu).map((part) => withoutFloor(normalize(part))).filter(Boolean);
+  return parts(left).some((a) => parts(right).some((b) =>
+    canonical(a) === canonical(b) || aliases.some((group) => group.includes(a) && group.includes(b)),
+  ));
+}
+
 function compareRooms(left: LoxoneRoom, right: HouseRoom): {
   score: number;
   reason: MatchReason;
   floorConflict: boolean;
 } | undefined {
-  const leftName = normalize(left.name);
-  const rightName = normalize(right.label);
+  const leftName = withoutFloor(normalize(left.name));
+  const rightName = withoutFloor(normalize(right.label));
   if (!leftName || !rightName) return undefined;
 
-  const floorConflict = Boolean(
-    left.floorLabel &&
-    right.floorLabel &&
-    normalize(left.floorLabel) !== normalize(right.floorLabel),
-  );
-  const floorBonus = left.floorLabel && right.floorLabel && !floorConflict ? 10 : 0;
+  const sourceFloor = floor(left.floorLabel) ?? floor(`${left.name ?? ""} ${left.description ?? ""}`);
+  const targetFloor = floor(right.floorLabel);
+  const explicitConflict = left.floorLabel && right.floorLabel &&
+    normalize(left.floorLabel) !== normalize(right.floorLabel);
+  const floorConflict = Boolean(sourceFloor && targetFloor ? sourceFloor !== targetFloor : explicitConflict);
+  const floorBonus = sourceFloor && targetFloor && !floorConflict ? 10
+    : left.floorLabel && right.floorLabel && normalize(left.floorLabel) === normalize(right.floorLabel) ? 10 : 0;
   if (leftName === rightName) return { score: 100 + floorBonus, reason: "exact-name", floorConflict };
   if (canonical(leftName) === canonical(rightName)) return { score: 90 + floorBonus, reason: "synonym", floorConflict };
 
+  const numbers = (value: string) => value.match(/\b\d+\b/gu)?.join(",") ?? "";
+  if (numbers(leftName) && numbers(rightName) && numbers(leftName) !== numbers(rightName)) return undefined;
+  if (relatedNames(left.name ?? "", right.label ?? "") ||
+    (left.description && relatedNames(left.description, right.label ?? ""))) {
+    return { score: 65 + floorBonus, reason: "fuzzy-name", floorConflict };
+  }
   // Floor names improve ranking only when known; they never erase a known conflict.
   const similarity = editSimilarity(leftName, rightName);
   if (similarity >= 0.72) return { score: Math.round(similarity * 70) + floorBonus, reason: "fuzzy-name", floorConflict };
@@ -108,7 +136,7 @@ function compareRooms(left: LoxoneRoom, right: HouseRoom): {
 function humanReason(reason: MatchReason): string {
   if (reason === "exact-name") return "The normalized room names are identical.";
   if (reason === "synonym") return "The names are a known Dutch/English room synonym.";
-  return "The names are a possible spelling match; confirm before linking.";
+  return "The names or description are a possible spelling match or related room; confirm before linking.";
 }
 
 function stableSortRooms<T extends { id: string }>(rooms: T[]): T[] {

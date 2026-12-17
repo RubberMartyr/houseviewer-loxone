@@ -24,6 +24,36 @@ const room = (id: string, label: string, floorLabel?: string) => ({
 });
 
 describe("room reconciliation", () => {
+  it("uses Loxone descriptions to disambiguate duplicate rooms by floor", () => {
+    const result = matchRooms(
+      house([room("ground", "WC", "Gelijkvloers"), room("first", "WC", "Eerste verdieping")]),
+      loxone([{ id: "wc", name: "WC", description: "WC boven" }]),
+    );
+    expect(result.automatic).toEqual([expect.objectContaining({ loxoneRoomId: "wc", houseRoomIds: ["first"] })]);
+  });
+
+  it("offers related and compound room names for review without guessing", () => {
+    const result = matchRooms(
+      house([room("utility", "Berging"), room("kitchen", "Keuken")]),
+      loxone([{ id: "wash", name: "Wasplaats" }, { id: "dining", name: "EETHOEK / KEUKEN" }]),
+    );
+    expect(result.automatic).toHaveLength(0);
+    expect(result.review).toEqual(expect.arrayContaining([
+      expect.objectContaining({ loxoneRoomId: "wash", candidates: [expect.objectContaining({ houseRoomId: "utility" })] }),
+      expect.objectContaining({ loxoneRoomId: "dining", candidates: [expect.objectContaining({ houseRoomId: "kitchen" })] }),
+    ]));
+  });
+
+  it("recognizes hal and inkom hal as the same room", () => {
+    const result = matchRooms(house([room("hall", "Inkom hal")]), loxone([{ id: "hal", name: "Hal" }]));
+    expect(result.automatic).toEqual([expect.objectContaining({ loxoneRoomId: "hal", houseRoomIds: ["hall"] })]);
+  });
+
+  it("does not suggest a different numbered room as a spelling match", () => {
+    const result = matchRooms(house([room("two", "Slaapkamer 2")]), loxone([{ id: "one", name: "Slaapkamer 1" }]));
+    expect(result.review[0]?.candidates).toEqual([]);
+  });
+
   it("auto-links unique exact Keuken and Dutch/English Living synonym names", () => {
     const result = matchRooms(
       house([room("kitchen", "Keuken"), room("living", "Woonkamer")]),

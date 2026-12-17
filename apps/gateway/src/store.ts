@@ -43,6 +43,7 @@ export type GatewayState = {
   sourceMode?: "simulator" | "miniserver";
   rawStructure?: unknown;
   rawStates?: Record<string, { event: unknown; updatedAt: string }>;
+  telemetrySources?: Record<string, string>;
 };
 
 export type GatewayStore = {

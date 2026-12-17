@@ -22,5 +22,9 @@ my $result = {
     username => $server->{Admin_RAW},
     password => $server->{Pass_RAW},
 };
+if (LoxBerry::System::is_enabled($server->{UseCloudDNS}) &&
+    defined $server->{CloudURL} && $server->{CloudURL} =~ /\A[0-9A-Fa-f]{12}\z/) {
+    $result->{serial} = uc $server->{CloudURL};
+}
 binmode STDOUT, ':raw';
 print JSON::PP->new->utf8->encode($result);
