@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { HouseViewer, type HouseviewerJson, type RoomSnapshot, type ViewerTelemetrySource } from "@ive/houseviewer";
 import type { HouseInventory, LoxoneControl, MappingDecision } from "@houseviewer/contracts";
 import { visibleLoxoneRoomIds } from "./visible-rooms.js";
@@ -52,6 +52,7 @@ export function App({
   bridgeUrl = BRIDGE,
   requestHeaders,
 }: SetupProps = {}) {
+  const importInput = useRef<HTMLInputElement>(null);
   const roleHeaders = useMemo(() => {
     const headers = new Headers(requestHeaders ?? {});
     if (!requestHeaders) {
@@ -264,6 +265,39 @@ export function App({
     const data = await response.json() as Snapshot & { error?: string };
     if (!response.ok) throw new Error(data.error ?? "Could not undo this mapping.");
     setSnapshot(data);
+  }
+
+  async function exportMapping() {
+    const response = await fetch(`${apiBase}/api/projects/${apiProjectId}/mapping`, { headers: roleHeaders });
+    const data = await response.json() as { error?: string };
+    if (!response.ok) throw new Error(data.error ?? "Could not export the mapping.");
+    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "houseviewer-mapping.json";
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function importMapping(file: File) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(await file.text());
+    } catch {
+      throw new Error("That file is not valid JSON.");
+    }
+    const response = await fetch(`${apiBase}/api/projects/${apiProjectId}/mapping/import`, {
+      method: "POST",
+      headers: roleHeaders,
+      body: JSON.stringify(parsed),
+    });
+    const data = await response.json() as Snapshot & { error?: string; skipped?: string[]; imported?: { decisions: number; telemetrySources: number; skipped: string[] } };
+    if (!response.ok) throw new Error([data.error ?? "Could not import the mapping.", ...(data.skipped ?? [])].join(" "));
+    setSnapshot(data);
+    const { imported } = data;
+    if (imported) {
+      setMessage(`Imported ${imported.decisions} room matches and ${imported.telemetrySources} telemetry sources.${imported.skipped.length ? ` Skipped: ${imported.skipped.join("; ")}.` : ""}`);
+    }
   }
 
   async function changeRevision(revision: "current" | "changed") {
@@ -525,6 +559,15 @@ export function App({
 
       <section className="matches card">
         <div className="section-title"><div><p className="eyebrow">RECONCILIATION</p><h2>Review room matches</h2></div><span className="count">{questionCount} to review</span></div>
+        <div className="mapping-transfer">
+          <button className="text-button" onClick={() => safeRun(exportMapping)}>Export mapping (JSON)</button>
+          <button className="text-button" onClick={() => importInput.current?.click()}>Import mapping (JSON)</button>
+          <input ref={importInput} type="file" accept="application/json,.json" hidden onChange={(event) => {
+            const file = event.target.files?.[0];
+            event.target.value = "";
+            if (file) safeRun(() => importMapping(file));
+          }} />
+        </div>
         <div className="automatic">
           <div className="automatic-heading"><span className="check-icon">✓</span><strong>{automaticLinks.length} confident automatic matches</strong></div>
           {automaticLinks.map((link) => (

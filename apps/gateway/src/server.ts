@@ -9,6 +9,7 @@ import {
   PairingRequestSchema,
   type HouseInventory,
   type LoxoneInventory,
+  type MappingDecision,
 } from "@houseviewer/contracts";
 import { adaptArchitecturalHouse } from "@houseviewer/contracts/houseviewer";
 import { matchRooms } from "@houseviewer/matching";
@@ -267,6 +268,22 @@ function refreshAutomaticMappings(): void {
   ];
 }
 
+const MAPPING_EXPORT_FORMAT = "houseviewer-loxone-mapping";
+
+function isValidTelemetrySource(key: string, value: unknown): boolean {
+  const validKey = ["intercom", "irrigation", "alarm", "fireWater", "fire", "water"].includes(key) ||
+    store.state.house.rooms.some((room) => `climate:${room.id}` === key || `temperature:${room.id}` === key);
+  const allowedTypes = key.startsWith("climate:") ? ["IRoomController", "IRoomControllerV2"]
+    : key.startsWith("temperature:") ? ["InfoOnlyAnalog"]
+    : key === "intercom" ? ["Intercom", "IntercomV2"]
+    : key === "irrigation" ? ["Irrigation", "Switch"]
+    : key === "alarm" ? ["Alarm"]
+    : key === "fireWater" ? ["SmokeAlarm"]
+    : ["Switch"];
+  return validKey && typeof value === "string" &&
+    (!value || store.state.loxone.controls.some((control) => control.id === value && allowedTypes.includes(control.type ?? "")));
+}
+
 function snapshot() {
   const house = currentHouse();
   const loxone = store.state.loxone;
@@ -370,6 +387,63 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         LIVE_MODE && liveSynchronized && current.bridge === "connected");
       return json(res, 200, data);
     }
+    if (resource === "mapping" && req.method === "GET") {
+      if (!requireDemo(req, res, projectId, "owner")) return;
+      return json(res, 200, {
+        format: MAPPING_EXPORT_FORMAT,
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        decisions: store.state.decisions,
+        telemetrySources: store.state.telemetrySources ?? {},
+      });
+    }
+    if (resource === "mapping/import" && req.method === "POST") {
+      if (!requireDemo(req, res, projectId, "owner")) return;
+      const input = await body(req);
+      if (!isRecord(input) || input.format !== MAPPING_EXPORT_FORMAT || input.version !== 1 ||
+        !Array.isArray(input.decisions) || !isRecord(input.telemetrySources)) {
+        return json(res, 400, { error: "This is not a HouseViewer mapping export (format houseviewer-loxone-mapping, version 1)." });
+      }
+      const skipped: string[] = [];
+      const houseRoomIds = new Set(store.state.house.rooms.map((room) => room.id));
+      const linked = new Set<string>();
+      const decisions: MappingDecision[] = [];
+      const seen = new Set<string>();
+      for (const entry of input.decisions) {
+        const parsed = MappingDecisionSchema.safeParse(entry);
+        if (!parsed.success) { skipped.push("Invalid mapping entry"); continue; }
+        const decision = parsed.data;
+        if (!store.state.loxone.rooms.some((room) => room.id === decision.loxoneRoomId)) {
+          skipped.push(`Loxone room ${decision.loxoneRoomId} is not present on this Miniserver`);
+          continue;
+        }
+        if (seen.has(decision.loxoneRoomId)) { skipped.push(`Duplicate entry for ${decision.loxoneRoomId}`); continue; }
+        if (decision.kind === "link") {
+          if (!decision.houseRoomIds.length || decision.houseRoomIds.some((id) => !houseRoomIds.has(id) || linked.has(id))) {
+            skipped.push(`Link for ${decision.loxoneRoomId} refers to unknown or already linked HouseViewer rooms`);
+            continue;
+          }
+          decision.houseRoomIds.forEach((id) => linked.add(id));
+        }
+        seen.add(decision.loxoneRoomId);
+        decisions.push({ ...decision, revisionLastVerified: store.state.house.revisionId });
+      }
+      const sources: Record<string, string> = {};
+      for (const [key, value] of Object.entries(input.telemetrySources)) {
+        if (isValidTelemetrySource(key, value)) { if (value) sources[key] = value as string; }
+        else skipped.push(`Telemetry source ${key} is not valid for this installation`);
+      }
+      if (skipped.length && !decisions.length && !Object.keys(sources).length) {
+        return json(res, 400, { error: "Nothing in this file matches this house and Miniserver.", skipped });
+      }
+      store.state.decisions = decisions;
+      store.state.telemetrySources = sources;
+      store.state.automaticMappings = [];
+      refreshAutomaticMappings();
+      store.state.version += 1;
+      await store.save();
+      return json(res, 200, { ...snapshot(), imported: { decisions: decisions.length, telemetrySources: Object.keys(sources).length, skipped } });
+    }
     if (resource === "telemetry-sources" && req.method === "POST") {
       if (!requireDemo(req, res, projectId, "owner")) return;
       const input = await body(req);
@@ -378,20 +452,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       }
       const sources: Record<string, string> = {};
       for (const [key, value] of Object.entries(input.sources)) {
-        const validKey = ["intercom", "irrigation", "alarm", "fireWater", "fire", "water"].includes(key) ||
-          store.state.house.rooms.some((room) => `climate:${room.id}` === key || `temperature:${room.id}` === key);
-        const allowedTypes = key.startsWith("climate:") ? ["IRoomController", "IRoomControllerV2"]
-          : key.startsWith("temperature:") ? ["InfoOnlyAnalog"]
-          : key === "intercom" ? ["Intercom", "IntercomV2"]
-          : key === "irrigation" ? ["Irrigation", "Switch"]
-          : key === "alarm" ? ["Alarm"]
-          : key === "fireWater" ? ["SmokeAlarm"]
-          : ["Switch"];
-        if (!validKey || typeof value !== "string" || (value && !store.state.loxone.controls.some((control) =>
-          control.id === value && allowedTypes.includes(control.type ?? "")))) {
-          return json(res, 400, { error: "Invalid telemetry source selection." });
-        }
-        if (value) sources[key] = value;
+        if (!isValidTelemetrySource(key, value)) return json(res, 400, { error: "Invalid telemetry source selection." });
+        if (value) sources[key] = value as string;
       }
       store.state.telemetrySources = sources;
       store.state.version += 1;

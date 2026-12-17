@@ -122,4 +122,23 @@ describe("read-only Miniserver gateway", () => {
     const cleared = await (await fetch(`${url}/api/projects/${projectId}/telemetry`, { headers: owner })).json() as typeof telemetry;
     expect(cleared.houseStatuses).toMatchObject({ intercom: { state: null } });
   });
+  it("exports and re-imports the mapping, skipping entries that do not fit", async () => {
+    const exported = await (await fetch(`${url}/api/projects/${projectId}/mapping`, { headers: owner })).json() as Record<string, unknown>;
+    expect(exported).toMatchObject({ format: "houseviewer-loxone-mapping", version: 1 });
+    const bad = await fetch(`${url}/api/projects/${projectId}/mapping/import`, { method: "POST", headers: owner, body: JSON.stringify({ format: "other" }) });
+    expect(bad.status).toBe(400);
+    const snap = await (await fetch(`${url}/api/projects/${projectId}/snapshot`, { headers: owner })).json() as { loxone: { rooms: Array<{ id: string }> } };
+    const roomId = snap.loxone.rooms[0]!.id;
+    const file = {
+      ...exported,
+      decisions: [{ loxoneRoomId: roomId, kind: "leave-unlinked", houseRoomIds: [], origin: "user", updatedAt: new Date().toISOString() },
+        { loxoneRoomId: "gone", kind: "exclude", houseRoomIds: [], origin: "user", updatedAt: new Date().toISOString() }],
+      telemetrySources: {},
+    };
+    const imported = await fetch(`${url}/api/projects/${projectId}/mapping/import`, { method: "POST", headers: owner, body: JSON.stringify(file) });
+    expect(imported.status).toBe(200);
+    expect(await imported.json()).toMatchObject({ imported: { decisions: 1, skipped: [expect.stringContaining("gone")] } });
+    const again = await (await fetch(`${url}/api/projects/${projectId}/mapping`, { headers: owner })).json() as { decisions: Array<{ loxoneRoomId: string }> };
+    expect(again.decisions.map((entry) => entry.loxoneRoomId)).toEqual([roomId]);
+  });
 });
