@@ -51,7 +51,12 @@ select **Connect configured Miniserver**. The serial pins the intended
 device certificate; do not enter a password in the plugin. The plugin obtains
 credentials from the LoxBerry SDK, stores its tokens locally with file mode
 0600, and never sends control commands. Connection errors appear in the plugin.
-If authentication is rejected or the token expires, create a new pairing.
+The bridge refreshes its Miniserver token before expiry and, when a stored
+expiry has passed or the server explicitly rejects an encrypted token login,
+obtains a new one using the LoxBerry credentials. A rejected password or an
+ambiguous unencrypted authentication error stops retries to avoid lockouts;
+check the LoxBerry credentials and bridge log before reconnecting. Certificate
+and serial verification remain mandatory on every connection.
 
 The bridge retains the complete structure and received state tables permitted
 to the configured account. **Download Miniserver data** exports them locally;

@@ -1,8 +1,9 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { readLoxberryMiniserver } from "./loxberry.js";
-import { LoxoneReadClient } from "./loxone-client.js";
+import { LoxoneReadClient, SavedTokenRejectedError } from "./loxone-client.js";
 import type { LoxoneEvent } from "./loxone-events.js";
 import { structureToInventory } from "./loxone.js";
 
@@ -10,7 +11,7 @@ const port = Number(process.env.BRIDGE_PORT ?? 5181);
 const gatewayUrl = process.env.GATEWAY_URL ?? "http://127.0.0.1:5180";
 const dataDir = resolve(process.env.DATA_DIR ?? "data");
 const settingsPath = resolve(dataDir, "miniserver-bridge.json");
-type Settings = { number: number; serial: string; token: string; projectId: string; loxoneToken?: string };
+type Settings = { number: number; serial: string; token: string; projectId: string; loxoneToken?: string; loxoneTokenValidUntil?: number };
 let settings: Settings | undefined;
 let client: LoxoneReadClient | undefined;
 let status = "Not configured.";
@@ -22,6 +23,26 @@ let retryDelay = 1000;
 let ready = false;
 let buffered: LoxoneEvent[] = [];
 let publishChain = Promise.resolve();
+let settingsWriteChain = Promise.resolve();
+
+function saveSettings(value: Settings, session?: number): Promise<void> {
+  const operation = settingsWriteChain.then(async () => {
+    if (session !== undefined && session !== generation) throw new Error("Miniserver connection was replaced.");
+    const temporary = `${settingsPath}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temporary, JSON.stringify(value), { mode: 0o600, flag: "wx" });
+      if (session !== undefined && session !== generation) throw new Error("Miniserver connection was replaced.");
+      await rename(temporary, settingsPath);
+    } catch (error) {
+      await unlink(temporary).catch((cleanupError: NodeJS.ErrnoException) => {
+        if (cleanupError.code !== "ENOENT") console.error("Could not remove temporary bridge configuration.");
+      });
+      throw error;
+    }
+  });
+  settingsWriteChain = operation.catch(() => {});
+  return operation;
+}
 
 function respond(res: ServerResponse, code: number, body: unknown): void {
   res.writeHead(code, { "content-type": "application/json", "cache-control": "no-store" });
@@ -96,6 +117,12 @@ function scheduleReconnect(session: number): void {
   retryDelay = Math.min(60_000, retryDelay * 2);
 }
 
+function requiresAttention(message: string): boolean {
+  return /Miniserver request failed \((401|403|423|429|460|463|464|465)\)/u.test(message) ||
+    message.includes("The Miniserver returned an invalid token expiry.") ||
+    message.includes("Could not save Miniserver token settings.");
+}
+
 async function start(): Promise<void> {
   const current = settings;
   if (!current) return;
@@ -103,6 +130,8 @@ async function start(): Promise<void> {
   const session = generation;
   status = "Reconnecting to the configured Miniserver.";
   let disconnected = false;
+  const attemptedToken = current.loxoneTokenValidUntil !== undefined && current.loxoneTokenValidUntil <= Date.now()
+    ? undefined : current.loxoneToken;
   try {
     const config = await readLoxberryMiniserver(current.number);
     if (session !== generation) return;
@@ -112,12 +141,17 @@ async function start(): Promise<void> {
       if (session !== generation) return;
       disconnected = true;
       status = reason;
-      if (connected) scheduleReconnect(session);
-    }, current.loxoneToken, async (token) => {
+      if (connected) {
+        if (requiresAttention(reason)) stop();
+        else scheduleReconnect(session);
+      }
+    }, attemptedToken, async (token, validUntil) => {
       if (session !== generation) throw new Error("Miniserver connection was replaced.");
-      current.loxoneToken = token;
-      await writeFile(settingsPath, JSON.stringify(current), { mode: 0o600 });
-    });
+      const updated = { ...current, loxoneToken: token, loxoneTokenValidUntil: validUntil };
+      await saveSettings(updated, session);
+      if (settings === current) Object.assign(current, updated);
+      if (session !== generation) throw new Error("Miniserver connection was replaced.");
+    }, undefined, current.loxoneTokenValidUntil);
     client = next;
     const structure = await next.connect();
     if (session !== generation) return;
@@ -141,10 +175,34 @@ async function start(): Promise<void> {
     }, 2000);
   } catch (error) {
     if (session !== generation) return;
+    if (error instanceof SavedTokenRejectedError) {
+      if (attemptedToken !== current.loxoneToken) {
+        status = "Miniserver token changed during reconnect.";
+        scheduleReconnect(session);
+        return;
+      }
+      const updated = { ...current };
+      delete updated.loxoneToken;
+      delete updated.loxoneTokenValidUntil;
+      try {
+        await saveSettings(updated, session);
+      } catch {
+        status = "Could not save Miniserver token settings.";
+        console.error(`Miniserver connection: ${status}`);
+        stop();
+        return;
+      }
+      if (session !== generation) return;
+      delete current.loxoneToken;
+      delete current.loxoneTokenValidUntil;
+      status = "Saved Miniserver token rejected; requesting a new token.";
+      scheduleReconnect(session);
+      return;
+    }
     const failure = error instanceof Error ? error.message : "Miniserver connection failed.";
     status = failure;
     console.error(`Miniserver connection: ${status}`);
-    if (/Miniserver request failed \((401|403|423|429|460|463|464|465)\)/u.test(status)) {
+    if (requiresAttention(status)) {
       stop();
     } else {
       client?.close();
@@ -189,7 +247,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     stop();
     settings = { number, serial, token: paired.token, projectId: paired.projectId };
     await mkdir(dataDir, { recursive: true });
-    await writeFile(settingsPath, JSON.stringify(settings), { mode: 0o600 });
+    await saveSettings(settings);
     void start();
     return respond(res, 200, { configured: true });
   }
@@ -207,6 +265,8 @@ try {
   settings = {
     number: Number(saved.number), serial: saved.serial, token: saved.token, projectId: saved.projectId,
     ...(typeof saved.loxoneToken === "string" ? { loxoneToken: saved.loxoneToken } : {}),
+    ...(typeof saved.loxoneTokenValidUntil === "number" && Number.isSafeInteger(saved.loxoneTokenValidUntil)
+      ? { loxoneTokenValidUntil: saved.loxoneTokenValidUntil } : {}),
   };
   void start();
 } catch (error) {
