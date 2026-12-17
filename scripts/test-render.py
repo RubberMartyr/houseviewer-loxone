@@ -154,6 +154,12 @@ with tempfile.TemporaryDirectory(prefix="houseviewer-packaged-route-") as data_d
         {"id": "smoke", "type": "SmokeAlarm", "stateIds": {"level": "smoke-level", "alarmCause": "cause"},
          "capabilities": [], "actionIds": {}},
     ]
+    controls.append({
+        "id": "efm", "type": "EFM", "format": "%.3fkW", "capabilities": [], "actionIds": {},
+        "energyFlow": {"nodes": [{"nodeType": "Group", "title": "Studio", "actualEfmState": "actual7"}],
+                       "rest": True, "restName": "Remainder"},
+        "stateIds": {"Gpwr": "grid", "Ppwr": "solar", "Spwr": "storage", "actual7": "load"},
+    })
     loxone_rooms = [{"id": "kitchen", "name": "Keuken"}]
     inventory = {"schemaVersion": 1, "source": "loxone", "inventoryVersion": "packaged-route",
                  "rooms": loxone_rooms, "controls": controls}
@@ -180,6 +186,10 @@ with tempfile.TemporaryDirectory(prefix="houseviewer-packaged-route-") as data_d
         {"type": "value", "id": "comfort", "value": 21.5},
         {"type": "value", "id": "active-mode", "value": 1},
         {"type": "text", "id": "climate-controls", "icon": "", "value": json.dumps([{"uuid": action_uuid, "demand": 1}])},
+        {"type": "value", "id": "grid", "value": .889},
+        {"type": "value", "id": "solar", "value": 0},
+        {"type": "value", "id": "storage", "value": 0},
+        {"type": "value", "id": "load", "value": .071},
         {"type": "value", "id": "bell", "value": 1},
         {"type": "value", "id": "zone", "value": 0},
         {"type": "text", "id": "zones", "icon": "", "value": '[{"id":0,"name":"Garden"}]'},
@@ -229,6 +239,11 @@ with tempfile.TemporaryDirectory(prefix="houseviewer-packaged-route-") as data_d
             page.get_by_text("Er wordt aangebeld").wait_for(timeout=20000)
             page.get_by_text("Brand- en wateralarm").wait_for(timeout=20000)
             assert page.get_by_text("Garden").count() > 0
+            flow = page.locator(".hv-flow")
+            flow.get_by_text("71 W", exact=True).wait_for(timeout=20000)
+            assert flow.get_by_text("Studio", exact=True).is_visible()
+            assert flow.get_by_text("818 W", exact=True).is_visible()
+            assert flow.get_by_text("Remainder", exact=True).is_visible()
             page.get_by_role("button", name="Weergave").click(force=True)
             page.get_by_role("button", name="Woning verkennen").click()
             page.get_by_role("button", name="Gelijkvloers", exact=True).click()
