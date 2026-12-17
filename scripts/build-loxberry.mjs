@@ -52,10 +52,12 @@ for (const [name, entryPoint] of [
 }
 
 const pluginConfigPath = resolve(output, "plugin.cfg");
-const pluginConfig = await readFile(pluginConfigPath, "utf8");
-await writeFile(pluginConfigPath, pluginConfig.replace(/^VERSION=.*$/mu, `VERSION=${version}`));
-
 const repository = process.env.GITHUB_REPOSITORY ?? "RubberMartyr/houseviewer-loxone";
+const pluginConfig = await readFile(pluginConfigPath, "utf8");
+await writeFile(pluginConfigPath, pluginConfig
+  .replace(/^VERSION=.*$/mu, `VERSION=${version}`)
+  .replace(/^RELEASECFG=.*$/mu, `RELEASECFG=https://github.com/${repository}/releases/latest/download/release.cfg?v=${encodeURIComponent(version)}`));
+
 const archiveName = `houseviewer-loxone-${version}.zip`;
 const releaseUrl = `https://github.com/${repository}/releases/download/${version}`;
 const releaseConfig = [
