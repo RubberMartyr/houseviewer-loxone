@@ -224,6 +224,8 @@ with tempfile.TemporaryDirectory(prefix="houseviewer-packaged-route-") as data_d
             page.get_by_role("button", name="Woning verkennen").click()
             page.get_by_role("button", name="Gelijkvloers", exact=True).click()
             page.get_by_role("button", name="Keuken", exact=True).click()
+            page.keyboard.press("Escape")
+            page.get_by_role("button", name="Aanzicht").wait_for(state="visible")
             page.get_by_role("button", name="Aanzicht").click()
             page.get_by_role("button", name="Temperatuur + licht").click()
             page.get_by_text("20,4 °C").first.wait_for(timeout=20000)
