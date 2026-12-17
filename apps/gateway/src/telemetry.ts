@@ -153,7 +153,8 @@ export function projectTelemetry(state: GatewayState, links: Link[], connected: 
     ? state.installations.filter((entry) => !entry.revokedAt).flatMap((entry) => entry.lastSeenAt ? [entry.lastSeenAt] : [])
     : Object.values(state.rawStates ?? {}).map((entry) => entry.updatedAt);
   const energyControl = source("energy");
-  const unit = energyControl?.format?.match(/(?:^|[^a-z])(kW|W)(?:$|[^a-z])/iu)?.[1]?.toLowerCase();
+  const formatWithoutPrintf = energyControl?.format?.replace(/%[-+#0 ']*\d*(?:\.\d+)?[a-zA-Z]/giu, "").trim();
+  const unit = formatWithoutPrintf?.match(/(?:^|[^a-z])(kW|W)(?:$|[^a-z])/iu)?.[1]?.toLowerCase();
   const watts = (key: string): number | null => {
     const value = reading(energyControl, key);
     return value === undefined || !unit ? null : value * (unit === "kw" ? 1000 : 1);
